@@ -1,8 +1,25 @@
+"""PPO-based single-echelon inventory replenishment optimizer.
+
+Sections:
+  1. Imports & Theme Setup
+  2. Dataclasses & Configuration
+  3. Gymnasium Environment (SingleEchelonEnv)
+  4. Data Loaders & Preprocessors
+  5. Baseline Policy Algorithms
+  6. Pipeline Executor & Evaluation
+  7. Plotting & Export Utilities
+  8. CLI / Entrypoint
+"""
+
+# =============================================================================
+# 1. Imports & Theme Setup
+# =============================================================================
 import argparse
 import json
 import math
 import re
 import sys
+import warnings
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +32,6 @@ import numpy as np
 import pandas as pd
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
-import warnings
 
 warnings.simplefilter("ignore")
 
@@ -23,7 +39,6 @@ DEFAULT_FILE_PATH = "Sample Data RL4IM UPDATED_with_scenarios_v3.xlsx"
 DEFAULT_CSV_PATH = "demand_scenarios/generated_demand_scenarios.csv"
 RUNS_DIR = Path("runs")
 
-base_stock_results = []  # list of (S, records, key, theoretical) tuples — synced from structured baseline data for matplotlib/excel
 BS_COLORS = ['#2CA02C', '#9467BD', '#8C564B', '#E377C2', '#17BECF', '#BCBD22', '#7F7F7F', '#E67E22']
 # Baseline set: 4 service-level-calibrated Base-Stock tiers (incl. Newsvendor cost-optimal),
 # a forecast-aware and an EWMA-based dynamic order-up-to policy, and a theoretical
@@ -72,6 +87,125 @@ def _load_chart_theme():
         }
 
 
+# =============================================================================
+# 2. Dataclasses & Configuration
+# =============================================================================
+@dataclass
+class TrainingConfig:
+    # CSV mode (new): path to generated-scenario CSV file
+    csv_path: str = DEFAULT_CSV_PATH
+    # Legacy Excel mode: path to Excel file (used when csv_path is empty)
+    file_path: str = DEFAULT_FILE_PATH
+    product: str = "Ice Cream Strawberry Flavor"
+    location: str = "Logistics Hub Lissabon"
+    scenarios: list = field(default_factory=list)  # legacy Excel scenarios; unused in CSV mode
+    # Inventory parameters (CSV mode: not in file, supplied via UI/config)
+    lead_time: int = 2
+    initial_inventory: int = 0
+    timesteps: int = 10000
+    learning_rate: float = 5e-4
+    holding_cost: float = 13
+    ordering_cost: float = 60
+    lost_sales_cost: float = 2500
+    max_order_qty: int = 0  # 0 = auto-detect from data (3× peak demand)
+    n_forecast_weeks: int = 4
+    # Penalizes (order_t - order_t-1)^2 / max_order_qty in the training reward to
+    # curb sawtooth / cyclical ordering. Does not affect the real economic cost
+    # used for KPIs. Dividing by max_order_qty keeps the penalty's strength
+    # proportional to product scale (see SingleEchelonEnv.step) — a raw
+    # (order_t - order_t-1)^2 term with a fixed coefficient collapsed the policy
+    # to always-order-0 on a high-volume product (large max_order_qty) even
+    # though the same coefficient worked well on a smaller-volume one, since the
+    # penalty grows quadratically with scale while real costs grow ~linearly.
+    # 50 is anchored to reproduce the effective strength validated (as 0.2, pre-
+    # normalization) on Ice Cream Strawberry/Lissabon — see runs/2026-07-25_123126_*
+    # and the fix at runs/2026-07-25_225656_* (the collapse this replaced).
+    order_smoothing_penalty: float = 50.0
+    gamma: float = 0.99
+    gae_lambda: float = 0.95
+    clip_range: float = 0.2
+    ent_coef: float = 0.01  # keeps exploration away from premature 0 / max-order extremes
+    n_steps: int = 2048
+    batch_size: int = 64
+    verbose: int = 1
+
+
+@dataclass
+class RunResult:
+    config: TrainingConfig
+    records: list
+    future_records: list
+    product: str
+    location: str
+    lead_time: int
+    total_cost: float
+    service_level: float
+    total_ordered: int
+    avg_inventory: float
+    run_dir: Path
+    started_at: str
+    finished_at: str
+    duration_seconds: float
+    hist_demand: list = field(default_factory=list)
+    hist_week_labels: list = field(default_factory=list)
+    base_stock_results: list = field(default_factory=list)
+    model: object = field(repr=False, default=None)
+    per_scenario_records: dict = field(default_factory=dict)
+
+
+def config_from_dict(config_dict, file_path=None):
+    """Build TrainingConfig from a saved config.json dict."""
+    fp = file_path or config_dict.get('file_path', DEFAULT_FILE_PATH)
+    return TrainingConfig(
+        csv_path=str(config_dict.get('csv_path', '')),
+        file_path=fp,
+        product=str(config_dict.get('product', '')),
+        location=str(config_dict.get('location', '')),
+        scenarios=list(config_dict.get('scenarios') or []),
+        lead_time=int(config_dict.get('lead_time', 2)),
+        initial_inventory=int(config_dict.get('initial_inventory', 0)),
+        timesteps=int(config_dict.get('timesteps', 10000)),
+        learning_rate=float(config_dict.get('learning_rate', 5e-4)),
+        holding_cost=float(config_dict.get('holding_cost', 13)),
+        ordering_cost=float(config_dict.get('ordering_cost', 60)),
+        lost_sales_cost=float(config_dict.get('lost_sales_cost', 2500)),
+        max_order_qty=int(config_dict.get('max_order_qty', 0)),
+        n_forecast_weeks=int(config_dict.get('n_forecast_weeks', 4)),
+        order_smoothing_penalty=float(config_dict.get('order_smoothing_penalty', 50.0)),
+        gamma=float(config_dict.get('gamma', 0.99)),
+        gae_lambda=float(config_dict.get('gae_lambda', 0.95)),
+        clip_range=float(config_dict.get('clip_range', 0.2)),
+        ent_coef=float(config_dict.get('ent_coef', 0.01)),
+        n_steps=int(config_dict.get('n_steps', 2048)),
+        batch_size=int(config_dict.get('batch_size', 64)),
+        verbose=int(config_dict.get('verbose', 0)),
+    )
+
+
+def product_slug(product):
+    slug = re.sub(r'[^a-z0-9]+', '-', product.lower()).strip('-')
+    return slug or 'product'
+
+
+def make_run_dir(product, base_dir=None):
+    base = Path(base_dir) if base_dir else RUNS_DIR
+    base.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime('%Y-%m-%d_%H%M%S')
+    run_dir = base / f"{stamp}_{product_slug(product)}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    return run_dir
+
+
+# =============================================================================
+# 3. Gymnasium Environment (SingleEchelonEnv)
+# =============================================================================
+# Ceiling on normalized observation values. Inventory can in principle drift
+# above _obs_scale under a bad policy (no upper cap on holding); clipping keeps
+# those rare excursions from producing outlier inputs the policy/value network
+# never trained on.
+_OBS_CLIP = 5.0
+
+
 class SingleEchelonEnv(gym.Env):
     """
     Custom Environment for a single-echelon inventory system.
@@ -83,7 +217,7 @@ class SingleEchelonEnv(gym.Env):
     """
     def __init__(self, demand_data, forecast_data, lead_time, initial_inventory,
                  holding_cost=13, ordering_cost=60, lost_sales_cost=2500,
-                 max_order_qty=500, n_forecast_weeks=4,
+                 max_order_qty=500, n_forecast_weeks=4, order_smoothing_penalty=50.0,
                  demand_scenarios=None):
         super(SingleEchelonEnv, self).__init__()
 
@@ -100,6 +234,12 @@ class SingleEchelonEnv(gym.Env):
         self.lost_sales_cost = lost_sales_cost
         self.max_order_qty = max_order_qty
         self.n_forecast_weeks = n_forecast_weeks
+        self.order_smoothing_penalty = order_smoothing_penalty
+        # Observation normalization must cover whatever inventory level the episode
+        # can actually reach (including a warmed-up initial_inventory), not just the
+        # per-order cap — otherwise a large starting inventory lands outside the
+        # [0, ~1] range the policy network was ever trained on.
+        self._obs_scale = max(float(max_order_qty), float(initial_inventory), 1.0)
 
         # Action space: Continuous [0, 1], will be scaled to [0, max_order_qty] and rounded
         self.action_space = spaces.Box(low=0, high=1, shape=(1,), dtype=np.float32)
@@ -123,6 +263,7 @@ class SingleEchelonEnv(gym.Env):
         self.current_step = 0
         self.inventory = self.initial_inventory
         self.pipeline = [0] * self.lead_time
+        self.prev_order_qty = 0
         # In multi-scenario mode: draw a random scenario for this episode
         if self._demand_scenarios is not None:
             idx = np.random.randint(0, len(self._demand_scenarios))
@@ -139,11 +280,12 @@ class SingleEchelonEnv(gym.Env):
             [float(x) for x in self.pipeline],
             [float(x) for x in forecasts]
         ]).astype(np.float32)
-        
-        # Normalize by max_order_qty so all components stay in a [0, ~1] range
-        # regardless of product scale (avoids near-zero gradients for low-demand SKUs).
-        scale = max(float(self.max_order_qty), 1.0)
-        return obs / scale
+
+        # Normalize so all components stay in a [0, ~1] range regardless of product
+        # scale (avoids near-zero gradients for low-demand SKUs), then clip so rare
+        # high-inventory excursions can't push the network outside its trained range.
+        normalized = obs / self._obs_scale
+        return np.clip(normalized, 0.0, _OBS_CLIP)
 
     def step(self, action):
         # 1. Receive incoming order from pipeline (Lead Time delay)
@@ -162,20 +304,43 @@ class SingleEchelonEnv(gym.Env):
             unmet_demand = actual_demand - self.inventory
             self.inventory = 0
 
-        # 4. Agent's Action: scale [0,1] to [0, max_order_qty]
+        # 4. Agent's action: scale [0, 1] to [0, max_order_qty]
         order_qty = int(round(float(action[0]) * self.max_order_qty))
 
-        # 5. Calculate Reward (Negative of Total Costs)
-        reward = -(
-            (self.holding_cost    * self.inventory) +
-            (self.ordering_cost   * order_qty) +
-            (self.lost_sales_cost * unmet_demand)
-        )
+        # 5. Real economic costs — always linear. Reported via `info` and used for
+        #    every KPI/export/baseline comparison, so PPO and baselines are judged
+        #    in the same currency regardless of how the training signal is shaped.
+        holding_cost_total = self.holding_cost * self.inventory
+        ordering_cost_total = self.ordering_cost * order_qty
+        lost_sales_cost_total = self.lost_sales_cost * unmet_demand
+        reward = -(holding_cost_total + ordering_cost_total + lost_sales_cost_total)
 
-        # 6. Add new order to the end of the pipeline
+        # 6. Training signal adds one shaping term on top of the real cost: a
+        #    quadratic penalty on the week-over-week change in order_qty,
+        #    normalized by max_order_qty (order_cap) so it scales linearly (like
+        #    the real costs) rather than quadratically with product size. This
+        #    discourages the sawtooth (spike-then-skip) pattern PPO tends to
+        #    converge to when nothing in the objective distinguishes a smooth
+        #    ramp from a spike of the same total quantity.
+        #    An earlier version also log-scaled the lost-sales term to tame its
+        #    ~190x-holding-cost magnitude, but that made large stockouts look
+        #    artificially cheap on high-volume products (e.g. compressing a
+        #    421-unit stockout to ~6 log-units made it train-cheaper than the
+        #    ordering cost needed to prevent it), so the policy collapsed to
+        #    never ordering at all — see runs/2026-07-25_232101_*. Using the
+        #    real linear stockout cost here keeps the training signal and the
+        #    reported/compared cost consistent at every product scale.
+        order_delta = order_qty - self.prev_order_qty
+        order_cap = max(float(self.max_order_qty), 1.0)
+        smoothing_penalty = self.order_smoothing_penalty * (order_delta ** 2) / order_cap
+        train_reward = -(holding_cost_total + ordering_cost_total
+                          + lost_sales_cost_total + smoothing_penalty)
+        self.prev_order_qty = order_qty
+
+        # 7. Add new order to the end of the pipeline
         self.pipeline.append(order_qty)
 
-        # 7. Update step and check termination
+        # 8. Update step and check termination
         self.current_step += 1
         terminated = self.current_step >= self.max_steps
         truncated = False
@@ -188,13 +353,36 @@ class SingleEchelonEnv(gym.Env):
             "unmet_demand":            unmet_demand,
             "inventory":               self.inventory,
             "reward":                  reward,
-            "holding_cost_total":      self.holding_cost    * self.inventory,
-            "ordering_cost_total":     self.ordering_cost   * order_qty,
-            "lost_sales_cost_total":   self.lost_sales_cost * unmet_demand,
+            "holding_cost_total":      holding_cost_total,
+            "ordering_cost_total":     ordering_cost_total,
+            "lost_sales_cost_total":   lost_sales_cost_total,
         }
 
-        # Return scaled reward for better PPO convergence
-        return self._get_obs(), reward / 1000.0, terminated, truncated, info
+        # Scaled for PPO convergence (shaped training reward, not the real cost).
+        return self._get_obs(), train_reward / 1000.0, terminated, truncated, info
+
+
+# =============================================================================
+# 4. Data Loaders & Preprocessors
+# =============================================================================
+def _strip_df_columns(df):
+    """Strip whitespace from string column names in-place; returns df for chaining."""
+    df.columns = [c.strip() if isinstance(c, str) else c for c in df.columns]
+    return df
+
+
+def _resolve_sheet_name(sheet_names, base_name):
+    """Match a sheet name tolerant of surrounding whitespace; falls back to base_name."""
+    for name in sheet_names:
+        if name.strip() == base_name:
+            return name
+    return base_name
+
+
+def _read_excel_sheet(file_path, sheet_names, base_name):
+    """Read one Excel sheet by (whitespace-tolerant) name with stripped column headers."""
+    sheet_name = _resolve_sheet_name(sheet_names, base_name)
+    return _strip_df_columns(pd.read_excel(file_path, sheet_name=sheet_name))
 
 
 def load_data(file_path, product, location, scenario=None):
@@ -204,22 +392,12 @@ def load_data(file_path, product, location, scenario=None):
     Returns: demand, forecast, lead_time, initial_inventory, week_labels,
              future_forecast, future_week_labels
     """
-    xl = pd.ExcelFile(file_path)
-    sheet_names = xl.sheet_names
+    sheet_names = pd.ExcelFile(file_path).sheet_names
 
-    def get_sheet_name(base_name):
-        for name in sheet_names:
-            if name.strip() == base_name:
-                return name
-        return base_name
-
-    df_demand    = pd.read_excel(file_path, sheet_name=get_sheet_name('Demand'))
-    df_inventory = pd.read_excel(file_path, sheet_name=get_sheet_name('Current Inventory'))
-    df_lead_time = pd.read_excel(file_path, sheet_name=get_sheet_name('Lead Time'))
-    df_forecast  = pd.read_excel(file_path, sheet_name=get_sheet_name('Forecast'))
-
-    for df in [df_demand, df_inventory, df_lead_time, df_forecast]:
-        df.columns = [col.strip() if isinstance(col, str) else col for col in df.columns]
+    df_demand    = _read_excel_sheet(file_path, sheet_names, 'Demand')
+    df_inventory = _read_excel_sheet(file_path, sheet_names, 'Current Inventory')
+    df_lead_time = _read_excel_sheet(file_path, sheet_names, 'Lead Time')
+    df_forecast  = _read_excel_sheet(file_path, sheet_names, 'Forecast')
 
     week_labels = df_demand.columns[2:].tolist()
 
@@ -324,16 +502,8 @@ def list_locations_for_product_csv(csv_path, product):
 
 def list_scenarios(file_path):
     """Return sorted unique scenario names from the Forecast sheet, or [] if no Scenario column."""
-    xl = pd.ExcelFile(file_path)
-    sheet_names = xl.sheet_names
-    for name in sheet_names:
-        if name.strip() == 'Forecast':
-            sheet_name = name
-            break
-    else:
-        sheet_name = 'Forecast'
-    df = pd.read_excel(file_path, sheet_name=sheet_name)
-    df.columns = [col.strip() if isinstance(col, str) else col for col in df.columns]
+    sheet_names = pd.ExcelFile(file_path).sheet_names
+    df = _read_excel_sheet(file_path, sheet_names, 'Forecast')
     if 'Scenario' not in df.columns:
         return []
     return sorted(df['Scenario'].dropna().unique().tolist())
@@ -346,17 +516,8 @@ def suggest_max_order_qty(demand_data: np.ndarray) -> int:
 
 def list_product_location_pairs(file_path):
     """Return valid (product, location) pairs from the Demand sheet."""
-    xl = pd.ExcelFile(file_path)
-    sheet_names = xl.sheet_names
-
-    def get_sheet_name(base_name):
-        for name in sheet_names:
-            if name.strip() == base_name:
-                return name
-        return base_name
-
-    df_demand = pd.read_excel(file_path, sheet_name=get_sheet_name('Demand'))
-    df_demand.columns = [col.strip() if isinstance(col, str) else col for col in df_demand.columns]
+    sheet_names = pd.ExcelFile(file_path).sheet_names
+    df_demand = _read_excel_sheet(file_path, sheet_names, 'Demand')
     pairs = df_demand[['Product', 'Location']].drop_duplicates()
     return [(row['Product'], row['Location']) for _, row in pairs.iterrows()]
 
@@ -371,155 +532,9 @@ def list_locations_for_product(file_path, product):
     return sorted({loc for p, loc in pairs if p == product})
 
 
-@dataclass
-class TrainingConfig:
-    # CSV mode (new): path to generated-scenario CSV file
-    csv_path: str = DEFAULT_CSV_PATH
-    # Legacy Excel mode: path to Excel file (used when csv_path is empty)
-    file_path: str = DEFAULT_FILE_PATH
-    product: str = "Ice Cream Strawberry Flavor"
-    location: str = "Logistics Hub Lissabon"
-    scenarios: list = field(default_factory=list)  # legacy Excel scenarios; unused in CSV mode
-    # Inventory parameters (CSV mode: not in file, supplied via UI/config)
-    lead_time: int = 2
-    initial_inventory: int = 0
-    timesteps: int = 10000
-    learning_rate: float = 1e-3
-    holding_cost: float = 13
-    ordering_cost: float = 60
-    lost_sales_cost: float = 2500
-    max_order_qty: int = 0  # 0 = auto-detect from data (3× peak demand)
-    n_forecast_weeks: int = 4
-    gamma: float = 0.99
-    n_steps: int = 2048
-    batch_size: int = 64
-    verbose: int = 1
-
-
-@dataclass
-class RunResult:
-    config: TrainingConfig
-    records: list
-    future_records: list
-    product: str
-    location: str
-    lead_time: int
-    total_cost: float
-    service_level: float
-    total_ordered: int
-    avg_inventory: float
-    run_dir: Path
-    started_at: str
-    finished_at: str
-    duration_seconds: float
-    hist_demand: list = field(default_factory=list)
-    hist_week_labels: list = field(default_factory=list)
-    base_stock_results: list = field(default_factory=list)
-    model: object = field(repr=False, default=None)
-    per_scenario_records: dict = field(default_factory=dict)
-
-
-def product_slug(product):
-    slug = re.sub(r'[^a-z0-9]+', '-', product.lower()).strip('-')
-    return slug or 'product'
-
-
-def make_run_dir(product, base_dir=None):
-    base = Path(base_dir) if base_dir else RUNS_DIR
-    base.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime('%Y-%m-%d_%H%M%S')
-    run_dir = base / f"{stamp}_{product_slug(product)}"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    return run_dir
-
-
-def compute_kpis(records):
-    if not records:
-        return {'total_cost': 0.0, 'service_level': 0.0, 'total_ordered': 0, 'avg_inventory': 0.0}
-    demand = np.array([r['actual_demand'] for r in records], dtype=float)
-    unmet = np.array([r['unmet_demand'] for r in records], dtype=float)
-    orders = np.array([r['order_qty'] for r in records], dtype=float)
-    inventory = np.array([r['inventory'] for r in records], dtype=float)
-    rewards = np.array([r['reward'] for r in records], dtype=float)
-    return {
-        'total_cost': float(-rewards.sum()),
-        'service_level': 100.0 * (1 - unmet.sum() / max(demand.sum(), 1)),
-        'total_ordered': int(orders.sum()),
-        'avg_inventory': float(inventory.mean()),
-    }
-
-
-class ProgressCallback(BaseCallback):
-    def __init__(self, total_timesteps, on_progress=None, verbose=0):
-        super().__init__(verbose)
-        self.total_timesteps = total_timesteps
-        self.on_progress = on_progress
-
-    def _on_step(self):
-        if self.on_progress:
-            self.on_progress(self.num_timesteps, self.total_timesteps)
-        return True
-
-
-def _json_default(obj):
-    if isinstance(obj, (np.integer,)):
-        return int(obj)
-    if isinstance(obj, (np.floating,)):
-        return float(obj)
-    if isinstance(obj, np.ndarray):
-        return obj.tolist()
-    raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
-
-
-def _serialize_records(records):
-    out = []
-    for r in records:
-        row = {}
-        for k, v in r.items():
-            if isinstance(v, (np.integer,)):
-                row[k] = int(v)
-            elif isinstance(v, (np.floating,)):
-                row[k] = float(v)
-            else:
-                row[k] = v
-        out.append(row)
-    return out
-
-
-def run_future_projection(model, final_inventory, final_pipeline, future_forecast,
-                           future_week_labels, lead_time, n_forecast_weeks=4,
-                           holding_cost=13, ordering_cost=60, lost_sales_cost=2500,
-                           max_order_qty=200):
-    if len(future_forecast) == 0:
-        print("No future forecast weeks found in the data — skipping forward projection.")
-        return []
-
-    padded = np.append(future_forecast, np.full(n_forecast_weeks, future_forecast[-1]))
-
-    env = SingleEchelonEnv(
-        demand_data=padded, forecast_data=padded, lead_time=lead_time,
-        initial_inventory=int(final_inventory), holding_cost=holding_cost,
-        ordering_cost=ordering_cost, lost_sales_cost=lost_sales_cost,
-        max_order_qty=max_order_qty, n_forecast_weeks=n_forecast_weeks,
-    )
-    obs, _ = env.reset()
-    env.inventory = int(final_inventory)
-    env.pipeline  = list(final_pipeline)
-    env.max_steps = len(future_forecast)
-    obs = env._get_obs()
-
-    records = []
-    terminated = False
-    while not terminated:
-        action, _ = model.predict(obs, deterministic=True)
-        step_idx = env.current_step
-        obs, _, terminated, _, info = env.step(action)
-        week_val = future_week_labels[step_idx] if step_idx < len(future_week_labels) else f"F+{step_idx}"
-        records.append({'week': week_val, **info})
-
-    return records
-
-
+# =============================================================================
+# 5. Baseline Policy Algorithms
+# =============================================================================
 def _arrival_label(week_labels, order_step_idx, lead_time):
     idx = order_step_idx + lead_time
     if idx < len(week_labels):
@@ -636,17 +651,32 @@ def _order_up_to_rule(step, inventory_position, forecast_values, horizon):
     return max(float(np.sum(window)) - inventory_position, 0.0)
 
 
-def _oracle_order_plan(demand_arr, lead_time, max_order_qty):
+def _oracle_order_plan(demand_arr, lead_time, max_order_qty, initial_inventory=0.0):
     """Greedy hindsight order plan: assign each week's demand to the latest feasible
     order slot (minimizing holding time) subject to the per-week max_order_qty cap.
-    Not a provably cost-optimal solve, but a fast, defensible upper-bound heuristic."""
+    Not a provably cost-optimal solve, but a fast, defensible upper-bound heuristic.
+
+    `initial_inventory` is drawn down against the earliest weeks' demand first (it's
+    on hand before any new order can arrive) so pre-existing starting stock isn't
+    stranded as permanent, un-costed-for holding — without this, any nonzero starting
+    inventory sits untouched for the whole horizon and inflates the plan's cost above
+    what a truly cost-minimizing hindsight planner (which would spend down free stock
+    before ordering more) would achieve.
+    """
     demand_arr = np.asarray(demand_arr, dtype=float)
     n = len(demand_arr)
+    remaining_stock = float(initial_inventory)
+    effective_demand = np.empty(n, dtype=float)
+    for t in range(n):
+        covered = min(remaining_stock, demand_arr[t])
+        remaining_stock -= covered
+        effective_demand[t] = demand_arr[t] - covered
+
     cap = float(max_order_qty) if max_order_qty else float('inf')
     remaining_capacity = [cap] * n
     order_qty = [0.0] * n
     for t in range(n):
-        need = float(demand_arr[t])
+        need = float(effective_demand[t])
         slot = t - int(lead_time)
         while need > 1e-9 and slot >= 0:
             take = min(need, remaining_capacity[slot])
@@ -672,20 +702,6 @@ def run_base_stock_policy(
         f'BaseStock S={S}', demand_data, demand_data, week_labels, lead_time,
         initial_inventory, holding_cost, ordering_cost, lost_sales_cost, order_rule,
     )
-
-
-def _base_stock_legacy_pairs(bs_results):
-    """Convert structured baseline list to (S, records, key, theoretical) tuples
-    for matplotlib/excel — S is None for non-order-up-to-S policies."""
-    return [
-        (b.get('S'), b['records'], b.get('variant', 'middle'), bool(b.get('theoretical', False)))
-        for b in bs_results
-    ]
-
-
-def _sync_base_stock_global(bs_results):
-    global base_stock_results
-    base_stock_results = _base_stock_legacy_pairs(bs_results)
 
 
 def _serialize_base_stock_results(bs_results):
@@ -724,31 +740,6 @@ def deserialize_base_stock_results(payload):
             'kpis': kpis or _policy_kpis([]),
         })
     return out
-
-
-def config_from_dict(config_dict, file_path=None):
-    """Build TrainingConfig from a saved config.json dict."""
-    fp = file_path or config_dict.get('file_path', DEFAULT_FILE_PATH)
-    return TrainingConfig(
-        csv_path=str(config_dict.get('csv_path', '')),
-        file_path=fp,
-        product=str(config_dict.get('product', '')),
-        location=str(config_dict.get('location', '')),
-        scenarios=list(config_dict.get('scenarios') or []),
-        lead_time=int(config_dict.get('lead_time', 2)),
-        initial_inventory=int(config_dict.get('initial_inventory', 0)),
-        timesteps=int(config_dict.get('timesteps', 10000)),
-        learning_rate=float(config_dict.get('learning_rate', 1e-3)),
-        holding_cost=float(config_dict.get('holding_cost', 13)),
-        ordering_cost=float(config_dict.get('ordering_cost', 60)),
-        lost_sales_cost=float(config_dict.get('lost_sales_cost', 2500)),
-        max_order_qty=int(config_dict.get('max_order_qty', 0)),
-        n_forecast_weeks=int(config_dict.get('n_forecast_weeks', 4)),
-        gamma=float(config_dict.get('gamma', 0.99)),
-        n_steps=int(config_dict.get('n_steps', 2048)),
-        batch_size=int(config_dict.get('batch_size', 64)),
-        verbose=int(config_dict.get('verbose', 0)),
-    )
 
 
 def compute_base_stock_baselines(config, demand_data, lead_time, initial_inventory,
@@ -834,7 +825,7 @@ def compute_base_stock_baselines(config, demand_data, lead_time, initial_invento
                 order_rule = lambda step, pos, fc: _order_up_to_rule(step, pos, fc, lead_time + 1)
                 forecast_arr = _ewma_forecast_series(demand_arr)
             else:  # oracle
-                plan = _oracle_order_plan(demand_arr, lead_time, max_order_qty)
+                plan = _oracle_order_plan(demand_arr, lead_time, max_order_qty, initial_inventory)
                 order_rule = lambda step, pos, fc, _plan=plan: (
                     _plan[step] if step < len(_plan) else 0.0)
                 forecast_arr = demand_arr
@@ -899,100 +890,120 @@ def ensure_base_stock_baselines(config, file_path=None):
 
 
 def _policy_kpis(records):
-    """Return display-ready KPI dict for a list of simulation records."""
-    if not records:
-        return {'Total Cost (€)': 0.0, 'Service Level (%)': 0.0,
-                'Total Ordered': 0, 'Avg Inventory': 0.0}
-    demand  = np.array([r['actual_demand'] for r in records], dtype=float)
-    unmet   = np.array([r['unmet_demand']  for r in records], dtype=float)
-    orders  = np.array([r['order_qty']     for r in records], dtype=float)
-    inv     = np.array([r['inventory']     for r in records], dtype=float)
-    rewards = np.array([r['reward']        for r in records], dtype=float)
+    """Display-ready KPI dict (rounded, €-labeled keys) for a list of simulation records."""
+    k = compute_kpis(records)
     return {
-        'Total Cost (€)':    round(float(-rewards.sum()), 2),
-        'Service Level (%)': round(100.0 * (1 - unmet.sum() / max(demand.sum(), 1)), 2),
-        'Total Ordered':     int(orders.sum()),
-        'Avg Inventory':     round(float(inv.mean()), 2),
+        'Total Cost (€)':    round(k['total_cost'], 2),
+        'Service Level (%)': round(k['service_level'], 2),
+        'Total Ordered':     k['total_ordered'],
+        'Avg Inventory':     round(k['avg_inventory'], 2),
     }
 
 
-def export_to_excel(records, future_records, product, location, total_cost, out_path='results.xlsx',
-                    hist_demand=None, hist_week_labels=None):
+# =============================================================================
+# 6. Pipeline Executor & Evaluation
+# =============================================================================
+def compute_kpis(records):
+    if not records:
+        return {'total_cost': 0.0, 'service_level': 0.0, 'total_ordered': 0, 'avg_inventory': 0.0}
+    demand = np.array([r['actual_demand'] for r in records], dtype=float)
+    unmet = np.array([r['unmet_demand'] for r in records], dtype=float)
+    orders = np.array([r['order_qty'] for r in records], dtype=float)
+    inventory = np.array([r['inventory'] for r in records], dtype=float)
+    rewards = np.array([r['reward'] for r in records], dtype=float)
+    return {
+        'total_cost': float(-rewards.sum()),
+        'service_level': 100.0 * (1 - unmet.sum() / max(demand.sum(), 1)),
+        'total_ordered': int(orders.sum()),
+        'avg_inventory': float(inventory.mean()),
+    }
 
-    hist_rows = [{
-        'Week':                r['week'],
-        'Due Week':            r.get('due', ''),
-        'Forecast Demand':     r['actual_demand'],
-        'Arrived Qty':         r['arriving_qty'],
-        'Order Qty':           r['order_qty'],
-        'Unmet Demand':        r['unmet_demand'],
-        'Inventory (End)':     r['inventory'],
-        'Holding Cost (€)':    r['holding_cost_total'],
-        'Ordering Cost (€)':   r['ordering_cost_total'],
-        'Lost Sales Cost (€)': r['lost_sales_cost_total'],
-        'Total Cost (€)':      -r['reward'],
-    } for r in records]
 
-    fut_rows = [{
-        'Week':                r['week'],
-        'Due Week':            r.get('due', ''),
-        'Forecast Demand':     r['actual_demand'],
-        'Arrived Qty':         r['arriving_qty'],
-        'Order Qty':           r['order_qty'],
-        'Inventory (End)':     r['inventory'],
-        'Holding Cost (€)':    r['holding_cost_total'],
-        'Ordering Cost (€)':   r['ordering_cost_total'],
-        'Lost Sales Cost (€)': r['lost_sales_cost_total'],
-        'Total Cost (€)':      -r['reward'],
-    } for r in future_records]
+class ProgressCallback(BaseCallback):
+    def __init__(self, total_timesteps, on_progress=None, verbose=0):
+        super().__init__(verbose)
+        self.total_timesteps = total_timesteps
+        self.on_progress = on_progress
 
-    ppo_kpis = _policy_kpis(records)
-    summary_rows = [
-        {'Metric': 'Product',               'Value': product},
-        {'Metric': 'Location',              'Value': location},
-        {'Metric': 'Total Cost (€)',         'Value': round(total_cost, 2)},
-        {'Metric': 'Service Level (%)',      'Value': round(ppo_kpis['Service Level (%)'], 2)},
-        {'Metric': 'Total Ordered (units)',  'Value': ppo_kpis['Total Ordered']},
-        {'Metric': 'Avg Inventory (units)',  'Value': round(ppo_kpis['Avg Inventory'], 2)},
-        {'Metric': 'Forecast Weeks',          'Value': len(records)},
+    def _on_step(self):
+        if self.on_progress:
+            self.on_progress(self.num_timesteps, self.total_timesteps)
+        return True
+
+
+def _to_python_scalar(v):
+    """Convert a single numpy scalar/array to a plain JSON/pandas-friendly Python value."""
+    if isinstance(v, np.integer):
+        return int(v)
+    if isinstance(v, np.floating):
+        return float(v)
+    if isinstance(v, np.ndarray):
+        return v.tolist()
+    return v
+
+
+def _json_default(obj):
+    converted = _to_python_scalar(obj)
+    if converted is obj:
+        raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
+    return converted
+
+
+def _serialize_records(records):
+    return [{k: _to_python_scalar(v) for k, v in r.items()} for r in records]
+
+
+def _average_records(all_records_list):
+    """Average per-week records across multiple scenario simulations (week-by-week mean)."""
+    n_weeks = min(len(r) for r in all_records_list)
+    numeric_keys = [
+        'actual_demand', 'arriving_qty', 'inventory_after_arrival', 'order_qty',
+        'unmet_demand', 'inventory', 'reward',
+        'holding_cost_total', 'ordering_cost_total', 'lost_sales_cost_total',
     ]
+    averaged = []
+    for i in range(n_weeks):
+        row = {k: v for k, v in all_records_list[0][i].items() if k not in numeric_keys}
+        for k in numeric_keys:
+            vals = [r[i][k] for r in all_records_list if k in r[i]]
+            row[k] = float(np.mean(vals))
+        averaged.append(row)
+    return averaged
 
-    comp_rows = [{'Policy': 'PPO Agent', **ppo_kpis}]
-    for S, bs_recs, key, theoretical in base_stock_results:
-        label = BS_VARIANT_LABELS.get(key, key)
-        policy_name = f'{label} (S={S})' if S is not None else label
-        if theoretical:
-            policy_name += ' [theoretical]'
-        comp_rows.append({'Policy': policy_name, **_policy_kpis(bs_recs)})
 
-    with pd.ExcelWriter(out_path, engine='openpyxl') as writer:
-        pd.DataFrame(summary_rows).to_excel(writer, sheet_name='Summary', index=False)
-        if len(comp_rows) > 1:
-            pd.DataFrame(comp_rows).to_excel(writer, sheet_name='Policy Comparison', index=False)
-        if hist_demand is not None and len(hist_demand) > 0:
-            hist_labels = hist_week_labels if hist_week_labels else list(range(len(hist_demand)))
-            pd.DataFrame({'Week': hist_labels, 'Actual Demand': hist_demand}).to_excel(
-                writer, sheet_name='Historical Demand', index=False)
-        pd.DataFrame(hist_rows).to_excel(writer, sheet_name='Inventory Plan (PPO)', index=False)
-        if fut_rows:
-            pd.DataFrame(fut_rows).to_excel(writer, sheet_name='Future Projection', index=False)
-        for S, bs_recs, key, _theoretical in base_stock_results:
-            bs_rows = [{
-                'Week':                r['week'],
-                'Demand':              r['actual_demand'],
-                'Arrived Qty':         r['arriving_qty'],
-                'Order Qty':           r['order_qty'],
-                'Unmet Demand':        r['unmet_demand'],
-                'Inventory (End)':     r['inventory'],
-                'Holding Cost (€)':    r['holding_cost_total'],
-                'Ordering Cost (€)':   r['ordering_cost_total'],
-                'Lost Sales Cost (€)': r['lost_sales_cost_total'],
-                'Total Cost (€)':      -r['reward'],
-            } for r in bs_recs]
-            sheet_name = f'BS {key} S={S}' if S is not None else f'BS {key}'
-            pd.DataFrame(bs_rows).to_excel(writer, sheet_name=sheet_name[:31], index=False)
+def run_future_projection(model, final_inventory, final_pipeline, future_forecast,
+                           future_week_labels, lead_time, n_forecast_weeks=4,
+                           holding_cost=13, ordering_cost=60, lost_sales_cost=2500,
+                           max_order_qty=200, order_smoothing_penalty=50.0):
+    if len(future_forecast) == 0:
+        print("No future forecast weeks found in the data — skipping forward projection.")
+        return []
 
-    print(f"Results exported to {out_path}")
+    padded = np.append(future_forecast, np.full(n_forecast_weeks, future_forecast[-1]))
+
+    env = SingleEchelonEnv(
+        demand_data=padded, forecast_data=padded, lead_time=lead_time,
+        initial_inventory=int(final_inventory), holding_cost=holding_cost,
+        ordering_cost=ordering_cost, lost_sales_cost=lost_sales_cost,
+        max_order_qty=max_order_qty, n_forecast_weeks=n_forecast_weeks,
+        order_smoothing_penalty=order_smoothing_penalty,
+    )
+    obs, _ = env.reset()
+    env.inventory = int(final_inventory)
+    env.pipeline  = list(final_pipeline)
+    env.max_steps = len(future_forecast)
+    obs = env._get_obs()
+
+    records = []
+    terminated = False
+    while not terminated:
+        action, _ = model.predict(obs, deterministic=True)
+        step_idx = env.current_step
+        obs, _, terminated, _, info = env.step(action)
+        week_val = future_week_labels[step_idx] if step_idx < len(future_week_labels) else f"F+{step_idx}"
+        records.append({'week': week_val, **info})
+
+    return records
 
 
 def evaluate_model(model, env, week_labels, future_week_labels, lead_time, verbose=True):
@@ -1040,91 +1051,105 @@ def evaluate_model(model, env, week_labels, future_week_labels, lead_time, verbo
     return records, total_cost, env.inventory, list(env.pipeline), arrival_label
 
 
-def save_run_artifacts(run_dir, config, model, records, future_records, product, location,
-                       total_cost, lead_time, started_at, finished_at, duration_seconds,
-                       hist_demand=None, hist_week_labels=None, base_stock_results_data=None,
-                       per_scenario_records=None):
+def _auto_calibrate_training_params(config, demand_data, lead_time, initial_inventory, verbose):
+    """Derive effective max_order_qty / n_forecast_weeks / initial_inventory from the
+    raw config + loaded data. Each guard exists because the raw value, if used as-is,
+    would produce a training/eval artifact rather than a real policy trade-off."""
+    suggested_qty = suggest_max_order_qty(demand_data)
+    peak_demand = int(np.max(demand_data))
 
-    run_dir = Path(run_dir)
-    run_dir.mkdir(parents=True, exist_ok=True)
+    effective_max_order_qty = config.max_order_qty
+    if effective_max_order_qty <= 0:
+        effective_max_order_qty = suggested_qty
+        if verbose:
+            print(f"[auto] max_order_qty set to {effective_max_order_qty} "
+                  f"(3× peak demand {peak_demand})")
+    elif effective_max_order_qty > suggested_qty * 5:
+        effective_max_order_qty = suggested_qty
+        if verbose:
+            print(f"[auto] max_order_qty {config.max_order_qty} >> "
+                  f"suggested {suggested_qty} (3× peak demand {peak_demand}); "
+                  f"using {effective_max_order_qty}")
+    elif effective_max_order_qty < peak_demand:
+        effective_max_order_qty = suggested_qty
+        if verbose:
+            print(f"[auto] max_order_qty {config.max_order_qty} < peak demand {peak_demand}; "
+                  f"using {effective_max_order_qty}")
 
-    hist_demand = list(hist_demand) if hist_demand is not None else []
-    hist_week_labels = [str(w) for w in hist_week_labels] if hist_week_labels is not None else []
-    base_stock_results_data = base_stock_results_data or []
-    per_scenario_records = per_scenario_records or {}
-    _sync_base_stock_global(base_stock_results_data)
+    # The agent must see at least as far ahead as the pipeline delay, otherwise an
+    # order placed today can never be informed by the demand it will actually have
+    # to cover on arrival.
+    effective_n_forecast_weeks = config.n_forecast_weeks
+    min_forecast_weeks = lead_time + 1
+    if effective_n_forecast_weeks < min_forecast_weeks:
+        effective_n_forecast_weeks = min_forecast_weeks
+        if verbose:
+            print(f"[auto] n_forecast_weeks {config.n_forecast_weeks} < lead_time+1 "
+                  f"({min_forecast_weeks}); using {effective_n_forecast_weeks} so the agent "
+                  f"can see demand through the full pipeline window")
 
-    kpis = compute_kpis(records)
-    config_payload = {
-        **asdict(config),
-        'lead_time': lead_time,
-        'started_at': started_at,
-        'finished_at': finished_at,
-        'duration_seconds': duration_seconds,
-        'total_cost': round(total_cost, 2),
-        'service_level': round(kpis['service_level'], 2),
-        'total_ordered': kpis['total_ordered'],
-        'avg_inventory': round(kpis['avg_inventory'], 2),
-        'forecast_weeks': len(records),
-    }
-    with open(run_dir / 'config.json', 'w', encoding='utf-8') as f:
-        json.dump(config_payload, f, indent=2, default=_json_default)
+    # If starting inventory can't cover demand during the pipeline delay, every episode
+    # opens with unavoidable stockouts. Those lost-sales spikes dwarf steady-state costs
+    # and dominate the training signal before the agent ever reaches the steady-state
+    # region it's meant to learn — a training/eval artifact, not a real policy trade-off,
+    # so both RL and the base-stock baselines are given the same floor.
+    avg_demand = float(np.mean(demand_data)) if len(demand_data) else 0.0
+    min_initial_inventory = int(round(avg_demand * (lead_time + 0.4)))
+    effective_initial_inventory = initial_inventory
+    if effective_initial_inventory < min_initial_inventory:
+        effective_initial_inventory = min_initial_inventory
+        if verbose:
+            print(f"[auto] initial_inventory {initial_inventory} < cold-start guard "
+                  f"{min_initial_inventory} (avg_demand×(lead_time+0.4)); using "
+                  f"{effective_initial_inventory} so unavoidable startup stockouts don't "
+                  f"dominate training")
 
-    model.save(str(run_dir / 'model'))
-
-    export_to_excel(
-        records, future_records, product, location, total_cost,
-        out_path=str(run_dir / 'results.xlsx'),
-        hist_demand=hist_demand, hist_week_labels=hist_week_labels,
-    )
-    visualize_results(
-        records, product, location, future_records=future_records,
-        out_path=str(run_dir / 'results.png'), show=False,
-    )
-
-    records_payload = {
-        'product': product,
-        'location': location,
-        'lead_time': lead_time,
-        'records': _serialize_records(records),
-        'future_records': _serialize_records(future_records),
-        'hist_demand': [int(v) for v in hist_demand],
-        'hist_week_labels': hist_week_labels,
-        'kpis': {
-            'total_cost': total_cost,
-            'service_level': kpis['service_level'],
-            'total_ordered': kpis['total_ordered'],
-            'avg_inventory': kpis['avg_inventory'],
-            'forecast_weeks': len(records),
-        },
-        'base_stock_results': _serialize_base_stock_results(base_stock_results_data),
-    }
-    if per_scenario_records:
-        records_payload['per_scenario_records'] = {
-            sc: _serialize_records(recs) for sc, recs in per_scenario_records.items()
-        }
-    with open(run_dir / 'records.json', 'w', encoding='utf-8') as f:
-        json.dump(records_payload, f, indent=2, default=_json_default)
-
-    print(f"Run artifacts saved to {run_dir}")
+    return effective_max_order_qty, effective_n_forecast_weeks, effective_initial_inventory
 
 
-def _average_records(all_records_list):
-    """Average per-week records across multiple scenario simulations (week-by-week mean)."""
-    n_weeks = min(len(r) for r in all_records_list)
-    numeric_keys = [
-        'actual_demand', 'arriving_qty', 'inventory_after_arrival', 'order_qty',
-        'unmet_demand', 'inventory', 'reward',
-        'holding_cost_total', 'ordering_cost_total', 'lost_sales_cost_total',
-    ]
-    averaged = []
-    for i in range(n_weeks):
-        row = {k: v for k, v in all_records_list[0][i].items() if k not in numeric_keys}
-        for k in numeric_keys:
-            vals = [r[i][k] for r in all_records_list if k in r[i]]
-            row[k] = float(np.mean(vals))
-        averaged.append(row)
-    return averaged
+def _cap_n_steps(config, episode_len, verbose):
+    """Cap n_steps so the buffer never dwarfs the entire episode count available in
+    total_timesteps — at least 10 PPO updates should happen for any useful learning."""
+    min_updates = 10
+    max_n_steps = max(config.batch_size, config.timesteps // min_updates)
+    effective_n_steps = min(config.n_steps, max_n_steps)
+    # Round down to nearest multiple of episode_len for clean rollout boundaries
+    if episode_len > 0 and effective_n_steps > episode_len:
+        effective_n_steps = max(config.batch_size, (effective_n_steps // episode_len) * episode_len)
+    if verbose and effective_n_steps != config.n_steps:
+        print(f"[auto] n_steps reduced {config.n_steps} -> {effective_n_steps} "
+              f"(episode_len={episode_len}, timesteps={config.timesteps}) "
+              f"to ensure >={min_updates} PPO updates")
+    return effective_n_steps
+
+
+def _due_label(week_labels, idx):
+    return str(week_labels[idx]) if idx < len(week_labels) else f"+{idx - len(week_labels) + 1}wk"
+
+
+def _project_scenarios(model, scenario_inputs, lead_time, n_forecast_weeks, config,
+                        initial_inventory, max_order_qty, verbose):
+    """Run future projection for each (label, demand, week_labels) scenario input and
+    collect both per-scenario records and the flat list used to average across scenarios."""
+    per_scenario_records = {}
+    scenario_records_list = []
+    for label, demand_arr, wl in scenario_inputs:
+        if verbose and len(demand_arr) > 0:
+            print(f"\n--- Projection — Scenario {label} ({len(demand_arr)} weeks) "
+                  f"--- Lead Time: {lead_time} weeks ---")
+        sc_records = run_future_projection(
+            model, initial_inventory, [0] * lead_time, demand_arr, wl,
+            lead_time=lead_time, n_forecast_weeks=n_forecast_weeks,
+            holding_cost=config.holding_cost, ordering_cost=config.ordering_cost,
+            lost_sales_cost=config.lost_sales_cost, max_order_qty=max_order_qty,
+            order_smoothing_penalty=config.order_smoothing_penalty,
+        )
+        for i, r in enumerate(sc_records):
+            r['due'] = _due_label(wl, i + lead_time)
+        if sc_records:
+            per_scenario_records[label] = sc_records
+            scenario_records_list.append(sc_records)
+    return per_scenario_records, scenario_records_list
 
 
 def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=True):
@@ -1162,35 +1187,8 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
             config.file_path, config.product, config.location, scenario=first_scenario,
         )
 
-    # -----------------------------------------------------------------------
-    # max_order_qty auto-detection (shared for both modes)
-    # -----------------------------------------------------------------------
-    effective_max_order_qty = config.max_order_qty
-    suggested_qty = suggest_max_order_qty(demand_data)
-    peak_demand = int(np.max(demand_data))
-
-    if effective_max_order_qty <= 0:
-        effective_max_order_qty = suggested_qty
-        if verbose:
-            print(
-                f"[auto] max_order_qty set to {effective_max_order_qty} "
-                f"(3× peak demand {peak_demand})"
-            )
-    elif effective_max_order_qty > suggested_qty * 5:
-        effective_max_order_qty = suggested_qty
-        if verbose:
-            print(
-                f"[auto] max_order_qty {config.max_order_qty} >> "
-                f"suggested {suggested_qty} (3× peak demand {peak_demand}); "
-                f"using {effective_max_order_qty}"
-            )
-    elif effective_max_order_qty < peak_demand:
-        effective_max_order_qty = suggested_qty
-        if verbose:
-            print(
-                f"[auto] max_order_qty {config.max_order_qty} < peak demand {peak_demand}; "
-                f"using {effective_max_order_qty}"
-            )
+    effective_max_order_qty, effective_n_forecast_weeks, effective_initial_inventory = \
+        _auto_calibrate_training_params(config, demand_data, lead_time, initial_inventory, verbose)
 
     # -----------------------------------------------------------------------
     # Build training environment
@@ -1201,12 +1199,13 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
             forecast_data=demand_arrays[0],
             demand_scenarios=demand_arrays,
             lead_time=lead_time,
-            initial_inventory=initial_inventory,
+            initial_inventory=effective_initial_inventory,
             holding_cost=config.holding_cost,
             ordering_cost=config.ordering_cost,
             lost_sales_cost=config.lost_sales_cost,
             max_order_qty=effective_max_order_qty,
-            n_forecast_weeks=config.n_forecast_weeks,
+            n_forecast_weeks=effective_n_forecast_weeks,
+            order_smoothing_penalty=config.order_smoothing_penalty,
         )
     else:
         has_historical_forecast = len(forecast_data) > len(future_forecast)
@@ -1215,29 +1214,29 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
             demand_data=demand_data,
             forecast_data=training_forecast,
             lead_time=lead_time,
-            initial_inventory=initial_inventory,
+            initial_inventory=effective_initial_inventory,
             holding_cost=config.holding_cost,
             ordering_cost=config.ordering_cost,
             lost_sales_cost=config.lost_sales_cost,
             max_order_qty=effective_max_order_qty,
-            n_forecast_weeks=config.n_forecast_weeks,
+            n_forecast_weeks=effective_n_forecast_weeks,
+            order_smoothing_penalty=config.order_smoothing_penalty,
         )
 
-    # Cap n_steps so the buffer never dwarfs the entire episode count available in
-    # total_timesteps — at least 10 PPO updates should happen for any useful learning.
-    episode_len = env.max_steps
-    min_updates = 10
-    max_n_steps = max(config.batch_size, config.timesteps // min_updates)
-    effective_n_steps = min(config.n_steps, max_n_steps)
-    # Round down to nearest multiple of episode_len for clean rollout boundaries
-    if episode_len > 0 and effective_n_steps > episode_len:
-        effective_n_steps = max(config.batch_size, (effective_n_steps // episode_len) * episode_len)
-    if verbose and effective_n_steps != config.n_steps:
-        print(
-            f"[auto] n_steps reduced {config.n_steps} -> {effective_n_steps} "
-            f"(episode_len={episode_len}, timesteps={config.timesteps}) "
-            f"to ensure >={min_updates} PPO updates"
-        )
+    # -----------------------------------------------------------------------
+    # Training-horizon trim: orders placed in the last `lead_time` steps of an
+    # episode are charged their ordering cost but the episode ends before they
+    # arrive, so the agent never sees the inventory/lost-sales benefit. Across
+    # many resets this teaches "ordering near the end is pure loss" — an
+    # artifact of the finite training episode, not something that holds during
+    # deployment (which is a rolling horizon with no such cutoff). Ending
+    # training episodes `lead_time` steps early keeps every order the agent
+    # takes evaluable within the same episode.
+    # -----------------------------------------------------------------------
+    if env.max_steps > lead_time:
+        env.max_steps -= lead_time
+
+    effective_n_steps = _cap_n_steps(config, env.max_steps, verbose)
 
     callbacks = []
     if progress_callback:
@@ -1251,6 +1250,9 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
         verbose=config.verbose,
         learning_rate=config.learning_rate,
         gamma=config.gamma,
+        gae_lambda=config.gae_lambda,
+        clip_range=config.clip_range,
+        ent_coef=config.ent_coef,
         n_steps=effective_n_steps,
         batch_size=config.batch_size,
     )
@@ -1261,59 +1263,21 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
     # -----------------------------------------------------------------------
     # Future projection: run each scenario individually, then average
     # -----------------------------------------------------------------------
-    per_scenario_records = {}
-    scenario_records_list = []
-
     if use_csv:
-        for sc in csv_scenarios:
-            if verbose:
-                print(f"\n--- Projection — Scenario {sc['id']} "
-                      f"({len(sc['demand'])} weeks) --- Lead Time: {lead_time} weeks ---")
-            sc_records = run_future_projection(
-                model, initial_inventory, [0] * lead_time,
-                sc['demand'], week_labels,
-                lead_time=lead_time,
-                n_forecast_weeks=config.n_forecast_weeks,
-                holding_cost=config.holding_cost,
-                ordering_cost=config.ordering_cost,
-                lost_sales_cost=config.lost_sales_cost,
-                max_order_qty=effective_max_order_qty,
-            )
-            for i, r in enumerate(sc_records):
-                arr_idx = i + lead_time
-                r['due'] = str(week_labels[arr_idx]) if arr_idx < len(week_labels) else f"+{arr_idx - len(week_labels) + 1}wk"
-            if sc_records:
-                per_scenario_records[sc['id']] = sc_records
-                scenario_records_list.append(sc_records)
+        scenario_inputs = [(sc['id'], sc['demand'], week_labels) for sc in csv_scenarios]
     else:
+        scenario_inputs = []
         for sc in active_scenarios:
             sc_key = sc if sc in all_scenarios else None
             _, _, _, _, _, sc_future_forecast, sc_future_week_labels = load_data(
                 config.file_path, config.product, config.location, scenario=sc_key,
             )
-            if verbose and len(sc_future_forecast) > 0:
-                print(f"\n--- Inventory Planning — Scenario: {sc_key or 'default'} "
-                      f"({len(sc_future_forecast)} weeks) --- Lead Time: {lead_time} weeks ---")
-            sc_records = run_future_projection(
-                model, initial_inventory, [0] * lead_time,
-                sc_future_forecast, sc_future_week_labels,
-                lead_time=lead_time,
-                n_forecast_weeks=config.n_forecast_weeks,
-                holding_cost=config.holding_cost,
-                ordering_cost=config.ordering_cost,
-                lost_sales_cost=config.lost_sales_cost,
-                max_order_qty=effective_max_order_qty,
-            )
-            for i, r in enumerate(sc_records):
-                arr_idx = i + lead_time
-                if arr_idx < len(sc_future_week_labels):
-                    r['due'] = str(sc_future_week_labels[arr_idx])
-                else:
-                    r['due'] = f"+{arr_idx - len(sc_future_week_labels) + 1}wk"
-            if sc_records:
-                label = sc_key or 'default'
-                per_scenario_records[label] = sc_records
-                scenario_records_list.append(sc_records)
+            scenario_inputs.append((sc_key or 'default', sc_future_forecast, sc_future_week_labels))
+
+    per_scenario_records, scenario_records_list = _project_scenarios(
+        model, scenario_inputs, lead_time, effective_n_forecast_weeks, config,
+        effective_initial_inventory, effective_max_order_qty, verbose,
+    )
 
     if len(scenario_records_list) > 1:
         records = _average_records(scenario_records_list)
@@ -1332,17 +1296,16 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
     # -----------------------------------------------------------------------
     if use_csv:
         bs_results = compute_base_stock_baselines(
-            config, demand_data, lead_time, initial_inventory,
+            config, demand_data, lead_time, effective_initial_inventory,
             scenario_demands=demand_arrays, week_labels=list(week_labels),
             max_order_qty=effective_max_order_qty,
         )
     else:
         bs_results = compute_base_stock_baselines(
-            config, demand_data, lead_time, initial_inventory,
+            config, demand_data, lead_time, effective_initial_inventory,
             active_scenarios=active_scenarios, all_scenarios=all_scenarios,
             max_order_qty=effective_max_order_qty,
         )
-    _sync_base_stock_global(bs_results)
 
     if verbose and bs_results:
         avg_demand = float(np.mean(demand_data))
@@ -1407,23 +1370,178 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
     )
 
 
+# =============================================================================
+# 7. Plotting & Export Utilities
+# =============================================================================
+def export_to_excel(records, future_records, product, location, total_cost, out_path='results.xlsx',
+                    hist_demand=None, hist_week_labels=None, base_stock_results=None):
+    base_stock_results = base_stock_results or []
+
+    hist_rows = [{
+        'Week':                r['week'],
+        'Due Week':            r.get('due', ''),
+        'Forecast Demand':     r['actual_demand'],
+        'Arrived Qty':         r['arriving_qty'],
+        'Order Qty':           r['order_qty'],
+        'Unmet Demand':        r['unmet_demand'],
+        'Inventory (End)':     r['inventory'],
+        'Holding Cost (€)':    r['holding_cost_total'],
+        'Ordering Cost (€)':   r['ordering_cost_total'],
+        'Lost Sales Cost (€)': r['lost_sales_cost_total'],
+        'Total Cost (€)':      -r['reward'],
+    } for r in records]
+
+    fut_rows = [{
+        'Week':                r['week'],
+        'Due Week':            r.get('due', ''),
+        'Forecast Demand':     r['actual_demand'],
+        'Arrived Qty':         r['arriving_qty'],
+        'Order Qty':           r['order_qty'],
+        'Inventory (End)':     r['inventory'],
+        'Holding Cost (€)':    r['holding_cost_total'],
+        'Ordering Cost (€)':   r['ordering_cost_total'],
+        'Lost Sales Cost (€)': r['lost_sales_cost_total'],
+        'Total Cost (€)':      -r['reward'],
+    } for r in future_records]
+
+    ppo_kpis = _policy_kpis(records)
+    summary_rows = [
+        {'Metric': 'Product',               'Value': product},
+        {'Metric': 'Location',              'Value': location},
+        {'Metric': 'Total Cost (€)',         'Value': round(total_cost, 2)},
+        {'Metric': 'Service Level (%)',      'Value': round(ppo_kpis['Service Level (%)'], 2)},
+        {'Metric': 'Total Ordered (units)',  'Value': ppo_kpis['Total Ordered']},
+        {'Metric': 'Avg Inventory (units)',  'Value': round(ppo_kpis['Avg Inventory'], 2)},
+        {'Metric': 'Forecast Weeks',          'Value': len(records)},
+    ]
+
+    comp_rows = [{'Policy': 'PPO Agent', **ppo_kpis}]
+    for b in base_stock_results:
+        label = b.get('label', BS_VARIANT_LABELS.get(b['variant'], b['variant']))
+        policy_name = f"{label} (S={b['S']})" if b.get('S') is not None else label
+        if b.get('theoretical'):
+            policy_name += ' [theoretical]'
+        comp_rows.append({'Policy': policy_name, **b['kpis']})
+
+    with pd.ExcelWriter(out_path, engine='openpyxl') as writer:
+        pd.DataFrame(summary_rows).to_excel(writer, sheet_name='Summary', index=False)
+        if len(comp_rows) > 1:
+            pd.DataFrame(comp_rows).to_excel(writer, sheet_name='Policy Comparison', index=False)
+        if hist_demand is not None and len(hist_demand) > 0:
+            hist_labels = hist_week_labels if hist_week_labels else list(range(len(hist_demand)))
+            pd.DataFrame({'Week': hist_labels, 'Actual Demand': hist_demand}).to_excel(
+                writer, sheet_name='Historical Demand', index=False)
+        pd.DataFrame(hist_rows).to_excel(writer, sheet_name='Inventory Plan (PPO)', index=False)
+        if fut_rows:
+            pd.DataFrame(fut_rows).to_excel(writer, sheet_name='Future Projection', index=False)
+        for b in base_stock_results:
+            bs_rows = [{
+                'Week':                r['week'],
+                'Demand':              r['actual_demand'],
+                'Arrived Qty':         r['arriving_qty'],
+                'Order Qty':           r['order_qty'],
+                'Unmet Demand':        r['unmet_demand'],
+                'Inventory (End)':     r['inventory'],
+                'Holding Cost (€)':    r['holding_cost_total'],
+                'Ordering Cost (€)':   r['ordering_cost_total'],
+                'Lost Sales Cost (€)': r['lost_sales_cost_total'],
+                'Total Cost (€)':      -r['reward'],
+            } for r in b['records']]
+            sheet_name = f"BS {b['variant']} S={b['S']}" if b.get('S') is not None else f"BS {b['variant']}"
+            pd.DataFrame(bs_rows).to_excel(writer, sheet_name=sheet_name[:31], index=False)
+
+    print(f"Results exported to {out_path}")
+
+
+def save_run_artifacts(run_dir, config, model, records, future_records, product, location,
+                       total_cost, lead_time, started_at, finished_at, duration_seconds,
+                       hist_demand=None, hist_week_labels=None, base_stock_results_data=None,
+                       per_scenario_records=None):
+
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    hist_demand = list(hist_demand) if hist_demand is not None else []
+    hist_week_labels = [str(w) for w in hist_week_labels] if hist_week_labels is not None else []
+    base_stock_results_data = base_stock_results_data or []
+    per_scenario_records = per_scenario_records or {}
+
+    kpis = compute_kpis(records)
+    config_payload = {
+        **asdict(config),
+        'lead_time': lead_time,
+        'started_at': started_at,
+        'finished_at': finished_at,
+        'duration_seconds': duration_seconds,
+        'total_cost': round(total_cost, 2),
+        'service_level': round(kpis['service_level'], 2),
+        'total_ordered': kpis['total_ordered'],
+        'avg_inventory': round(kpis['avg_inventory'], 2),
+        'forecast_weeks': len(records),
+    }
+    with open(run_dir / 'config.json', 'w', encoding='utf-8') as f:
+        json.dump(config_payload, f, indent=2, default=_json_default)
+
+    model.save(str(run_dir / 'model'))
+
+    export_to_excel(
+        records, future_records, product, location, total_cost,
+        out_path=str(run_dir / 'results.xlsx'),
+        hist_demand=hist_demand, hist_week_labels=hist_week_labels,
+        base_stock_results=base_stock_results_data,
+    )
+    visualize_results(
+        records, product, location, future_records=future_records,
+        out_path=str(run_dir / 'results.png'), show=False,
+        base_stock_results=base_stock_results_data,
+    )
+
+    records_payload = {
+        'product': product,
+        'location': location,
+        'lead_time': lead_time,
+        'records': _serialize_records(records),
+        'future_records': _serialize_records(future_records),
+        'hist_demand': [int(v) for v in hist_demand],
+        'hist_week_labels': hist_week_labels,
+        'kpis': {
+            'total_cost': total_cost,
+            'service_level': kpis['service_level'],
+            'total_ordered': kpis['total_ordered'],
+            'avg_inventory': kpis['avg_inventory'],
+            'forecast_weeks': len(records),
+        },
+        'base_stock_results': _serialize_base_stock_results(base_stock_results_data),
+    }
+    if per_scenario_records:
+        records_payload['per_scenario_records'] = {
+            sc: _serialize_records(recs) for sc, recs in per_scenario_records.items()
+        }
+    with open(run_dir / 'records.json', 'w', encoding='utf-8') as f:
+        json.dump(records_payload, f, indent=2, default=_json_default)
+
+    print(f"Run artifacts saved to {run_dir}")
+
+
 def _iter_baselines_with_style(base_stock_results):
-    """Yield (S, records, key, color, label, linestyle, alpha) for each baseline,
-    cycling the color palette (never silently truncating) and giving theoretical
-    entries (e.g. the perfect-foresight oracle) a dotted, muted, clearly-flagged style."""
-    for i, (S, bs_recs, key, theoretical) in enumerate(base_stock_results):
+    """Yield (baseline_dict, color, label, linestyle, alpha) for each baseline, cycling
+    the color palette (never silently truncating) and giving theoretical entries (e.g.
+    the perfect-foresight oracle) a dotted, muted, clearly-flagged style."""
+    for i, b in enumerate(base_stock_results):
         color = BS_COLORS[i % len(BS_COLORS)]
-        label = BS_VARIANT_LABELS.get(key, key)
-        if theoretical:
+        label = b.get('label', BS_VARIANT_LABELS.get(b['variant'], b['variant']))
+        if b.get('theoretical'):
             label = f'⌐ {label} (theoretical)'
             linestyle, alpha = ':', 0.55
         else:
             linestyle, alpha = '--', 0.85
-        yield S, bs_recs, key, color, label, linestyle, alpha
+        yield b, color, label, linestyle, alpha
 
 
-def visualize_results(records, product, location, future_records=None, out_path='results.png', show=True):
+def visualize_results(records, product, location, future_records=None, out_path='results.png',
+                      show=True, base_stock_results=None):
     future_records = future_records or []
+    base_stock_results = base_stock_results or []
 
     all_agent = records + future_records
 
@@ -1562,8 +1680,8 @@ def visualize_results(records, product, location, future_records=None, out_path=
     ax.fill_between(x, inventory_after_arrival, alpha=0.15, color=C_INV, zorder=4)
     ax.plot(x, inventory_after_arrival, color=C_INV, linewidth=2.2, zorder=5,
             label='PPO inventory')
-    for S, bs_recs, key, color, label, ls, alpha in _iter_baselines_with_style(base_stock_results):
-        bs_inv = np.array([r['inventory_after_arrival'] for r in bs_recs], dtype=float)
+    for b, color, label, ls, alpha in _iter_baselines_with_style(base_stock_results):
+        bs_inv = np.array([r['inventory_after_arrival'] for r in b['records']], dtype=float)
         ax.plot(x_hist, bs_inv, color=color, linewidth=1.5, linestyle=ls,
                 alpha=alpha, zorder=6, label=label)
     ax.set_ylabel('Units')
@@ -1612,8 +1730,8 @@ def visualize_results(records, product, location, future_records=None, out_path=
         ax.fill_between(jx, jy, alpha=0.06, color=C_LST)
         ax.plot(jx, jy, color=C_LST, linewidth=2.2, linestyle='--', alpha=0.55,
                 label='PPO (projected)')
-    for S, bs_recs, key, color, label, ls, alpha in _iter_baselines_with_style(base_stock_results):
-        bs_cum = np.cumsum([-r['reward'] for r in bs_recs])
+    for b, color, label, ls, alpha in _iter_baselines_with_style(base_stock_results):
+        bs_cum = np.cumsum([-r['reward'] for r in b['records']])
         ax.plot(x_hist, bs_cum, color=color, linewidth=1.5, linestyle=ls,
                 alpha=alpha, zorder=4, label=label)
     ax.set_ylabel('Cumulative cost (€)')
@@ -1644,6 +1762,9 @@ def visualize_results(records, product, location, future_records=None, out_path=
         plt.close(fig)
 
 
+# =============================================================================
+# 8. CLI / Entrypoint
+# =============================================================================
 def main():
     parser = argparse.ArgumentParser(description='Inventory Optimization using PPO')
     parser.add_argument('--csv-path',   type=str, default='',
@@ -1677,6 +1798,7 @@ def main():
         visualize_results(
             result.records, result.product, result.location,
             future_records=result.future_records, show=True,
+            base_stock_results=result.base_stock_results,
         )
     except Exception as e:
         print(f"Error: {e}")
