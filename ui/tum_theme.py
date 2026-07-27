@@ -38,6 +38,10 @@ C_LST = '#D32F2F'
 C_HOR = TUM_BLUE_DARK
 FUT_SHADE = '#FFF9E6'
 
+# Semantic "winner" highlight for KPI/policy comparison tables
+WIN_BG = '#E6F4EA'
+WIN_TEXT = '#1E7B34'
+
 ASSETS_DIR = Path(__file__).resolve().parent / 'assets'
 LOGO_PATH = ASSETS_DIR / 'tum_logo_white.svg'
 

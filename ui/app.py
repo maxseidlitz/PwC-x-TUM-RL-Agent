@@ -43,6 +43,7 @@ from dashboard import (  # noqa: E402
     compute_comparison_kpis,
     format_metric_delta,
     ppo_kpis_for_table,
+    style_policy_comparison,
 )
 from run_loader import (  # noqa: E402
     ALL_FILTER,
@@ -444,9 +445,9 @@ def render_current_run_tab(result):
     k5.metric('Forecast Weeks', len(display_records))
 
     if base_stock_results:
-        st.caption('Policy comparison (PPO vs. Base Stock baselines)')
+        st.caption('Policy comparison (PPO vs. Base Stock baselines) · highlighted cell = best value per column')
         policy_df = build_policy_comparison_df(ppo_table_kpis, base_stock_results)
-        st.dataframe(policy_df, width='stretch', hide_index=True)
+        st.dataframe(style_policy_comparison(policy_df), width='stretch', hide_index=True)
 
     cfg = result.config
     csv_path_used = cfg.get('csv_path', '') if isinstance(cfg, dict) else getattr(cfg, 'csv_path', '')
