@@ -37,6 +37,8 @@ from tum_theme import (
     PANEL,
     TEXT,
     TUM_BLUE_DARK,
+    WIN_BG,
+    WIN_TEXT,
 )
 
 
@@ -183,6 +185,32 @@ def build_policy_comparison_df(ppo_kpis, base_stock_results):
             **bs.get('kpis', {}),
         })
     return pd.DataFrame(rows)
+
+
+# Per KPI column: whether the lowest ('total ordered' and 'avg inventory' — less
+# capital/handling overhead) or the highest ('service level') value wins.
+POLICY_METRIC_LOWER_IS_BETTER = {
+    'Total Cost (€)': True,
+    'Service Level (%)': False,
+    'Total Ordered': True,
+    'Avg Inventory': True,
+}
+
+_WIN_CELL_STYLE = f'background-color: {WIN_BG}; color: {WIN_TEXT}; font-weight: 700;'
+
+
+def _highlight_column_winner(col: pd.Series) -> list[str]:
+    lower_is_better = POLICY_METRIC_LOWER_IS_BETTER.get(col.name)
+    if lower_is_better is None or col.dropna().empty:
+        return ['' for _ in col]
+    target = col.min() if lower_is_better else col.max()
+    return [_WIN_CELL_STYLE if v == target else '' for v in col]
+
+
+def style_policy_comparison(df: pd.DataFrame):
+    """Highlight, per KPI column, the policy row that wins that metric."""
+    metric_cols = [c for c in POLICY_METRIC_LOWER_IS_BETTER if c in df.columns]
+    return df.style.apply(_highlight_column_winner, subset=metric_cols)
 
 
 def baseline_by_variant(base_stock_results, variant):
