@@ -32,6 +32,7 @@ from inventory_ppo import (  # noqa: E402
     suggest_max_order_qty,
 )
 from dashboard import (  # noqa: E402
+    ALL_SERIES,
     BASELINE_POLICY_OPTIONS,
     COMPARE_SERIES,
     DEFAULT_COMPARE_VISIBLE,
@@ -465,8 +466,8 @@ def render_current_run_tab(result):
     with dash_ctrl1:
         visible = st.multiselect(
             'Visible series',
-            options=COMPARE_SERIES,
-            default=DEFAULT_COMPARE_VISIBLE,
+            options=ALL_SERIES,
+            default=DEFAULT_VISIBLE,
             help='Toggle which data series appear in the charts. You can also click legend items in the chart.',
             key='current_visible_series',
         )

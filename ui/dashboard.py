@@ -209,111 +209,65 @@ def _visible(name, visible_series):
 
 
 def prepare_chart_data(records, future_records=None, hist_demand=None, hist_week_labels=None):
+    """Split the run into three x-ranges that mirror visualize_results() in inventory_ppo.py:
+    x_pre (optional prior-demand context), x_plan (agent's realized/historical weeks = `records`,
+    drawn solid), and x_proj (agent's forecast projection = `future_records`, drawn hatched/dashed).
+    """
     future_records = future_records or []
     hist_demand = list(hist_demand) if hist_demand else []
     hist_week_labels = list(hist_week_labels) if hist_week_labels else []
-    has_hist = bool(hist_demand)
+    all_agent = records + future_records
 
-    if has_hist:
-        # New mode: historical demand bars (left) + agent planning (right)
-        all_agent = records + future_records
-        n_planning = len(records)
+    def col(recs, key):
+        return [r[key] for r in recs]
 
-        def col(key):
-            return [r[key] for r in all_agent]
+    n_pre = len(hist_demand)
+    n_plan = len(records)
 
-        weeks = hist_week_labels + [r['week'] for r in all_agent]
-        n_hist = len(hist_demand)
-        x = list(range(len(weeks)))
-        x_hist = list(range(n_hist))
-        x_fut = list(range(n_hist, n_hist + len(all_agent)))
+    weeks = hist_week_labels + col(all_agent, 'week')
+    x = list(range(len(weeks)))
+    x_pre = x[:n_pre]
+    x_plan = x[n_pre:n_pre + n_plan]
+    x_proj = x[n_pre + n_plan:]
 
-        demand_plan = np.array(col('actual_demand'), dtype=float)
-        orders = np.array(col('order_qty'), dtype=float)
-        inventory_after_arrival = np.array(col('inventory_after_arrival'), dtype=float)
-        unmet = np.array(col('unmet_demand'), dtype=float)
-        hold_c = np.array(col('holding_cost_total'), dtype=float)
-        ord_c = np.array(col('ordering_cost_total'), dtype=float)
-        lost_c = np.array(col('lost_sales_cost_total'), dtype=float)
-        rewards = np.array(col('reward'), dtype=float)
-        cum_cost = np.cumsum(-rewards)
+    demand_agent = np.array(col(all_agent, 'actual_demand'), dtype=float)
+    orders = np.array(col(all_agent, 'order_qty'), dtype=float)
+    inventory_after_arrival = np.array(col(all_agent, 'inventory_after_arrival'), dtype=float)
+    unmet = np.array(col(all_agent, 'unmet_demand'), dtype=float)
+    hold_c = np.array(col(all_agent, 'holding_cost_total'), dtype=float)
+    ord_c = np.array(col(all_agent, 'ordering_cost_total'), dtype=float)
+    lost_c = np.array(col(all_agent, 'lost_sales_cost_total'), dtype=float)
+    rewards = np.array(col(all_agent, 'reward'), dtype=float)
+    cum_cost = np.cumsum(-rewards)
 
-        kpis = {
-            'total_cost': float(-rewards[:n_planning].sum()),
-            'service_level': 100.0 * (1 - unmet[:n_planning].sum() / max(demand_plan[:n_planning].sum(), 1)),
-            'total_ordered': int(orders[:n_planning].sum()),
-            'avg_inventory': float(np.mean([r['inventory'] for r in records])) if n_planning else 0.0,
-            'forecast_weeks': n_planning,
-        }
+    kpis = {
+        'total_cost': float(-rewards[:n_plan].sum()) if n_plan else 0.0,
+        'service_level': 100.0 * (1 - unmet[:n_plan].sum() / max(demand_agent[:n_plan].sum(), 1)) if n_plan else 0.0,
+        'total_ordered': int(orders[:n_plan].sum()) if n_plan else 0,
+        'avg_inventory': float(np.mean([r['inventory'] for r in records])) if n_plan else 0.0,
+        'forecast_weeks': n_plan,
+    }
 
-        return {
-            'weeks': weeks,
-            'demand': demand_plan,
-            'hist_demand_values': np.array(hist_demand, dtype=float),
-            'orders': orders,
-            'inventory_after_arrival': inventory_after_arrival,
-            'unmet': unmet,
-            'hold_c': hold_c,
-            'ord_c': ord_c,
-            'lost_c': lost_c,
-            'cum_cost': cum_cost,
-            'x': x,
-            'x_hist': x_hist,
-            'x_fut': x_fut,
-            'n_hist': n_hist,
-            'has_hist': True,
-            'kpis': kpis,
-        }
-
-    else:
-        # Legacy mode: records shown as historical, future_records as projected
-        n_hist = len(records)
-        all_records = records + future_records
-
-        def col(key):
-            return [r[key] for r in all_records]
-
-        weeks = col('week')
-        demand = np.array(col('actual_demand'), dtype=float)
-        orders = np.array(col('order_qty'), dtype=float)
-        inventory_after_arrival = np.array(col('inventory_after_arrival'), dtype=float)
-        unmet = np.array(col('unmet_demand'), dtype=float)
-        hold_c = np.array(col('holding_cost_total'), dtype=float)
-        ord_c = np.array(col('ordering_cost_total'), dtype=float)
-        lost_c = np.array(col('lost_sales_cost_total'), dtype=float)
-        rewards = np.array(col('reward'), dtype=float)
-        cum_cost = np.cumsum(-rewards)
-
-        x = list(range(len(weeks)))
-        x_hist = list(range(n_hist))
-        x_fut = list(range(n_hist, len(all_records)))
-
-        kpis = {
-            'total_cost': float(-rewards[:n_hist].sum()) if n_hist else 0.0,
-            'service_level': 100.0 * (1 - unmet[:n_hist].sum() / max(demand[:n_hist].sum(), 1)) if n_hist else 0.0,
-            'total_ordered': int(orders[:n_hist].sum()) if n_hist else 0,
-            'avg_inventory': float(np.mean([r['inventory'] for r in records])) if n_hist else 0.0,
-            'forecast_weeks': n_hist,
-        }
-
-        return {
-            'weeks': weeks,
-            'demand': demand,
-            'hist_demand_values': None,
-            'orders': orders,
-            'inventory_after_arrival': inventory_after_arrival,
-            'unmet': unmet,
-            'hold_c': hold_c,
-            'ord_c': ord_c,
-            'lost_c': lost_c,
-            'cum_cost': cum_cost,
-            'x': x,
-            'x_hist': x_hist,
-            'x_fut': x_fut,
-            'n_hist': n_hist,
-            'has_hist': False,
-            'kpis': kpis,
-        }
+    return {
+        'weeks': weeks,
+        'hist_demand_values': np.array(hist_demand, dtype=float),
+        'demand': demand_agent,
+        'orders': orders,
+        'inventory_after_arrival': inventory_after_arrival,
+        'unmet': unmet,
+        'hold_c': hold_c,
+        'ord_c': ord_c,
+        'lost_c': lost_c,
+        'cum_cost': cum_cost,
+        'x': x,
+        'x_pre': x_pre,
+        'x_plan': x_plan,
+        'x_proj': x_proj,
+        'n_pre': n_pre,
+        'n_plan': n_plan,
+        'has_hist': n_pre > 0,
+        'kpis': kpis,
+    }
 
 
 def build_dashboard_figure(records, product, location, future_records=None,
@@ -322,11 +276,12 @@ def build_dashboard_figure(records, product, location, future_records=None,
     visible_series = visible_series if visible_series is not None else DEFAULT_VISIBLE
     data = prepare_chart_data(records, future_records, hist_demand, hist_week_labels)
     weeks = data['weeks']
-    n_hist = data['n_hist']
     x = data['x']
-    x_hist = data['x_hist']
-    x_fut = data['x_fut']
-    has_hist = data['has_hist']
+    x_pre = data['x_pre']
+    x_plan = data['x_plan']
+    x_proj = data['x_proj']
+    n_plan = data['n_plan']
+    x_agent = x_plan + x_proj
 
     fig = make_subplots(
         rows=4, cols=1,
@@ -344,134 +299,129 @@ def build_dashboard_figure(records, product, location, future_records=None,
     def _show(name):
         return 'legendonly' if not _visible(name, visible_series) else True
 
+    # Forecast horizon: boundary between the agent's realized weeks (x_plan, solid)
+    # and its forward projection (x_proj, hatched/dashed) — mirrors shade_future() in
+    # inventory_ppo.py's visualize_results(), drawn on every panel.
+    if x_plan and x_proj and _visible('Forecast horizon', visible_series):
+        boundary = x_plan[-1] + 0.5
+        for row in range(1, 5):
+            fig.add_vrect(
+                x0=boundary, x1=x_agent[-1] + 0.5, fillcolor=FUT_SHADE, opacity=0.07,
+                layer='below', line_width=0, row=row, col=1,
+            )
+            if row == 1:
+                fig.add_vline(
+                    x=boundary, line_dash='dash', line_color=C_HOR,
+                    line_width=1.2, opacity=0.85, row=row, col=1,
+                    annotation_text='Forecast horizon',
+                    annotation_position='top right',
+                )
+            else:
+                fig.add_vline(
+                    x=boundary, line_dash='dash', line_color=C_HOR,
+                    line_width=1.2, opacity=0.85, row=row, col=1,
+                )
 
-    if has_hist:
-        # ── New mode: historical demand bars (left) + agent planning (right) ──
-
-        # Panel 1
-        if x_fut:
-            fig.add_trace(go.Scatter(
-                x=x_fut, y=data['inventory_after_arrival'], name='Inventory (after arrival)',
-                mode='lines', line=dict(color=C_INV, width=2.2),
-                fill='tozeroy', fillcolor=_rgba(C_INV, 0.15),
-                legendgroup='p1', visible=_show('Inventory (after arrival)'),
-            ), row=1, col=1)
-            fig.add_trace(go.Bar(
-                x=x_fut, y=data['demand'], name='Forecast demand',
-                marker=_hatch_marker(C_DEM, alpha=0.18),
-                legendgroup='p1', visible=_show('Forecast demand'),
-            ), row=1, col=1)
-            fig.add_trace(go.Bar(
-                x=x_fut, y=data['unmet'], name='Unmet demand',
-                marker=dict(color=_rgba(C_UNM, 0.85), line=dict(width=0)),
-                legendgroup='p1', visible=_show('Unmet demand'),
-            ), row=1, col=1)
-
-        # Panel 2 — planned orders in future period only
-        if x_fut:
-            fig.add_trace(go.Bar(
-                x=x_fut, y=data['orders'], name='Order qty',
-                marker=dict(color=_rgba(C_ORD, 0.85), line=dict(width=0)),
-                legendgroup='p2', visible=_show('Order qty'),
-            ), row=2, col=1)
-
-        # Panel 3 — costs in future period only
-        if x_fut:
-            bh = data['hold_c']
-            bo = bh + data['ord_c']
-            fig.add_trace(go.Bar(
-                x=x_fut, y=bh, name='Holding',
-                marker=dict(color=_rgba(C_HLD, 0.90), line=dict(width=0)),
-                legendgroup='p3', visible=_show('Holding'),
-            ), row=3, col=1)
-            fig.add_trace(go.Bar(
-                x=x_fut, y=data['ord_c'], name='Ordering',
-                marker=dict(color=_rgba(C_ORC, 0.90), line=dict(width=0)),
-                base=bh, legendgroup='p3', visible=_show('Ordering'),
-            ), row=3, col=1)
-            fig.add_trace(go.Bar(
-                x=x_fut, y=data['lost_c'], name='Lost sales',
-                marker=dict(color=_rgba(C_LST, 0.90), line=dict(width=0)),
-                base=bo, legendgroup='p3', visible=_show('Lost sales'),
-            ), row=3, col=1)
-
-        # Panel 4 — cumulative cost in future period only
-        if x_fut:
-            fig.add_trace(go.Scatter(
-                x=x_fut, y=data['cum_cost'], name='Cumulative cost',
-                mode='lines', line=dict(color=C_LST, width=2.2),
-                fill='tozeroy', fillcolor=_rgba(C_LST, 0.12),
-                legendgroup='p4', visible=_show('Cumulative cost'),
-            ), row=4, col=1)
-
-        plot_x = x_fut
-        _add_baseline_traces(fig, base_stock_results, plot_x, visible_baselines)
-
-    else:
-        # ── Legacy mode: records as historical, future_records as projected ──
-
-        # Panel 1 — inventory fill first, demand bars on top
+    # ── Panel 1: Inventory & demand ─────────────────────────────────────
+    actual_x = x_pre + x_plan
+    actual_y = np.concatenate([data['hist_demand_values'], data['demand'][:n_plan]])
+    if actual_x:
+        fig.add_trace(go.Bar(
+            x=actual_x, y=actual_y, name='Actual demand',
+            marker=dict(color=_rgba(C_DEM, 0.28), line=dict(width=0)),
+            legendgroup='p1', visible=_show('Actual demand'),
+        ), row=1, col=1)
+    if x_plan:
+        fig.add_trace(go.Bar(
+            x=x_plan, y=data['unmet'][:n_plan], name='Unmet demand',
+            marker=dict(color=_rgba(C_UNM, 0.85), line=dict(width=0)),
+            legendgroup='p1', visible=_show('Unmet demand'),
+        ), row=1, col=1)
+    if x_proj:
+        fig.add_trace(go.Bar(
+            x=x_proj, y=data['demand'][n_plan:], name='Forecast demand',
+            marker=_hatch_marker(C_DEM, alpha=0.18),
+            legendgroup='p1', visible=_show('Forecast demand'),
+        ), row=1, col=1)
+    if x_agent:
         fig.add_trace(go.Scatter(
-            x=x, y=data['inventory_after_arrival'], name='Inventory (after arrival)',
+            x=x_agent, y=data['inventory_after_arrival'], name='Inventory (after arrival)',
             mode='lines', line=dict(color=C_INV, width=2.2),
             fill='tozeroy', fillcolor=_rgba(C_INV, 0.15),
             legendgroup='p1', visible=_show('Inventory (after arrival)'),
         ), row=1, col=1)
-        if x_fut:
-            fig.add_trace(go.Bar(
-                x=x_fut, y=data['demand'][n_hist:], name='Forecast demand',
-                marker=_hatch_marker(C_DEM, alpha=0.18),
-                legendgroup='p1', visible=_show('Forecast demand'),
-            ), row=1, col=1)
 
-        # Panel 2
-        if x_fut:
-            fig.add_trace(go.Bar(
-                x=x_fut, y=data['orders'][n_hist:], name='Projected order qty',
-                marker=_hatch_marker(C_ORD, alpha=0.35),
-                legendgroup='p2', visible=_show('Projected order qty'),
-            ), row=2, col=1)
+    # ── Panel 2: Order quantities ───────────────────────────────────────
+    if x_plan:
+        fig.add_trace(go.Bar(
+            x=x_plan, y=data['orders'][:n_plan], name='Order qty',
+            marker=dict(color=_rgba(C_ORD, 0.85), line=dict(width=0)),
+            legendgroup='p2', visible=_show('Order qty'),
+        ), row=2, col=1)
+    if x_proj:
+        fig.add_trace(go.Bar(
+            x=x_proj, y=data['orders'][n_plan:], name='Projected order qty',
+            marker=_hatch_marker(C_ORD, alpha=0.35),
+            legendgroup='p2', visible=_show('Projected order qty'),
+        ), row=2, col=1)
 
-        # Panel 3 — manually stacked costs (overlay mode)
-        if x_fut:
-            bf = data['hold_c'][n_hist:]
-            bof = bf + data['ord_c'][n_hist:]
-            fig.add_trace(go.Bar(
-                x=x_fut, y=bf, name='Holding (proj.)',
-                marker=_hatch_marker(C_HLD, alpha=0.35),
-                showlegend=False, legendgroup='p3', visible=_show('Holding'),
-            ), row=3, col=1)
-            fig.add_trace(go.Bar(
-                x=x_fut, y=data['ord_c'][n_hist:], name='Ordering (proj.)',
-                marker=_hatch_marker(C_ORC, alpha=0.35), base=bf,
-                showlegend=False, legendgroup='p3', visible=_show('Ordering'),
-            ), row=3, col=1)
-            fig.add_trace(go.Bar(
-                x=x_fut, y=data['lost_c'][n_hist:], name='Lost sales (proj.)',
-                marker=_hatch_marker(C_LST, alpha=0.35), base=bof,
-                showlegend=False, legendgroup='p3', visible=_show('Lost sales'),
-            ), row=3, col=1)
+    # ── Panel 3: Cost breakdown ──────────────────────────────────────────
+    if x_plan:
+        bh = data['hold_c'][:n_plan]
+        bo = bh + data['ord_c'][:n_plan]
+        fig.add_trace(go.Bar(
+            x=x_plan, y=bh, name='Holding',
+            marker=dict(color=_rgba(C_HLD, 0.90), line=dict(width=0)),
+            legendgroup='p3', visible=_show('Holding'),
+        ), row=3, col=1)
+        fig.add_trace(go.Bar(
+            x=x_plan, y=data['ord_c'][:n_plan], name='Ordering',
+            marker=dict(color=_rgba(C_ORC, 0.90), line=dict(width=0)),
+            base=bh, legendgroup='p3', visible=_show('Ordering'),
+        ), row=3, col=1)
+        fig.add_trace(go.Bar(
+            x=x_plan, y=data['lost_c'][:n_plan], name='Lost sales',
+            marker=dict(color=_rgba(C_LST, 0.90), line=dict(width=0)),
+            base=bo, legendgroup='p3', visible=_show('Lost sales'),
+        ), row=3, col=1)
+    if x_proj:
+        bf = data['hold_c'][n_plan:]
+        bof = bf + data['ord_c'][n_plan:]
+        fig.add_trace(go.Bar(
+            x=x_proj, y=bf, name='Holding',
+            marker=_hatch_marker(C_HLD, alpha=0.35),
+            showlegend=False, legendgroup='p3', visible=_show('Holding'),
+        ), row=3, col=1)
+        fig.add_trace(go.Bar(
+            x=x_proj, y=data['ord_c'][n_plan:], name='Ordering',
+            marker=_hatch_marker(C_ORC, alpha=0.35), base=bf,
+            showlegend=False, legendgroup='p3', visible=_show('Ordering'),
+        ), row=3, col=1)
+        fig.add_trace(go.Bar(
+            x=x_proj, y=data['lost_c'][n_plan:], name='Lost sales',
+            marker=_hatch_marker(C_LST, alpha=0.35), base=bof,
+            showlegend=False, legendgroup='p3', visible=_show('Lost sales'),
+        ), row=3, col=1)
 
-        # Panel 4
-        if n_hist:
-            fig.add_trace(go.Scatter(
-                x=x[:n_hist], y=data['cum_cost'][:n_hist], name='Cumulative cost',
-                mode='lines', line=dict(color=C_LST, width=2.2),
-                fill='tozeroy', fillcolor=_rgba(C_LST, 0.12),
-                legendgroup='p4', visible=_show('Cumulative cost'),
-            ), row=4, col=1)
-        if x_fut:
-            jx = x[n_hist - 1:]
-            jy = data['cum_cost'][n_hist - 1:]
-            fig.add_trace(go.Scatter(
-                x=jx, y=jy, name='Projected cumulative cost',
-                mode='lines',
-                line=dict(color=_rgba(C_LST, 0.55), width=2.2, dash='dash'),
-                legendgroup='p4', visible=_show('Projected cumulative cost'),
-            ), row=4, col=1)
+    # ── Panel 4: Cumulative cost ─────────────────────────────────────────
+    if x_plan:
+        fig.add_trace(go.Scatter(
+            x=x_plan, y=data['cum_cost'][:n_plan], name='Cumulative cost',
+            mode='lines', line=dict(color=C_LST, width=2.2),
+            fill='tozeroy', fillcolor=_rgba(C_LST, 0.12),
+            legendgroup='p4', visible=_show('Cumulative cost'),
+        ), row=4, col=1)
+    if x_proj:
+        jx = x_agent[n_plan - 1:]
+        jy = data['cum_cost'][n_plan - 1:]
+        fig.add_trace(go.Scatter(
+            x=jx, y=jy, name='Projected cumulative cost',
+            mode='lines',
+            line=dict(color=_rgba(C_LST, 0.55), width=2.2, dash='dash'),
+            legendgroup='p4', visible=_show('Projected cumulative cost'),
+        ), row=4, col=1)
 
-        plot_x = x_fut if x_fut else x
-        _add_baseline_traces(fig, base_stock_results, plot_x, visible_baselines)
+    _add_baseline_traces(fig, base_stock_results, x_plan, visible_baselines)
 
     title_suffix = ' · vs Base Stock' if base_stock_results else ''
     tick_step = max(1, len(weeks) // 24)
@@ -572,11 +522,12 @@ def build_comparison_figure(
     ref_hist_weeks = getattr(ref_run, 'hist_week_labels', []) or []
     ref_data = prepare_chart_data(ref_records, ref_future, ref_hist_demand, ref_hist_weeks)
     weeks = ref_data['weeks']
-    n_hist = ref_data['n_hist']
     x = ref_data['x']
-    x_hist = ref_data['x_hist']
-    x_fut = ref_data['x_fut']
-    has_hist = ref_data['has_hist']
+    x_pre = ref_data['x_pre']
+    x_plan = ref_data['x_plan']
+    x_proj = ref_data['x_proj']
+    n_plan = ref_data['n_plan']
+    x_agent = x_plan + x_proj
 
     product = runs[0].config.get('product', '')
     location = runs[0].config.get('location', '')
@@ -597,59 +548,52 @@ def build_comparison_figure(
         ),
     )
 
-    if x_fut and _visible('Forecast horizon', visible_series):
-        x0 = n_hist - 0.5
-        x1 = x_fut[-1] + 0.5
+    # Forecast horizon: boundary between the agent's realized weeks (x_plan, solid)
+    # and its forward projection (x_proj, hatched/dashed), mirrored on every panel.
+    if x_plan and x_proj and _visible('Forecast horizon', visible_series):
+        boundary = x_plan[-1] + 0.5
         for row in range(1, 5):
             fig.add_vrect(
-                x0=x0, x1=x1, fillcolor=FUT_SHADE, opacity=0.07,
+                x0=boundary, x1=x_agent[-1] + 0.5, fillcolor=FUT_SHADE, opacity=0.07,
                 layer='below', line_width=0, row=row, col=1,
             )
             if row == 1:
                 fig.add_vline(
-                    x=n_hist - 0.5, line_dash='dash', line_color=C_HOR,
+                    x=boundary, line_dash='dash', line_color=C_HOR,
                     line_width=1.2, opacity=0.85, row=row, col=1,
                     annotation_text='Forecast horizon',
                     annotation_position='top right',
                 )
             else:
                 fig.add_vline(
-                    x=n_hist - 0.5, line_dash='dash', line_color=C_HOR,
+                    x=boundary, line_dash='dash', line_color=C_HOR,
                     line_width=1.2, opacity=0.85, row=row, col=1,
                 )
 
     # Shared demand (reference run)
-    if has_hist:
-        if x_hist:
-            fig.add_trace(go.Bar(
-                x=x_hist, y=ref_data['hist_demand_values'], name='Actual demand',
-                marker=dict(color=_rgba(C_DEM, 0.28), line=dict(width=0)),
-                legendgroup='shared', visible=_show('Actual demand'),
-            ), row=1, col=1)
-        if x_fut:
-            fig.add_trace(go.Bar(
-                x=x_fut, y=ref_data['demand'], name='Forecast demand',
-                marker=_hatch_marker(C_DEM, alpha=0.18),
-                legendgroup='shared', visible=_show('Forecast demand'),
-            ), row=1, col=1)
-    else:
-        if x_hist:
-            fig.add_trace(go.Bar(
-                x=x_hist, y=ref_data['demand'][:n_hist], name='Actual demand',
-                marker=dict(color=_rgba(C_DEM, 0.28), line=dict(width=0)),
-                legendgroup='shared', visible=_show('Actual demand'),
-            ), row=1, col=1)
-            fig.add_trace(go.Bar(
-                x=x_hist, y=ref_data['unmet'][:n_hist], name='Unmet demand',
-                marker=dict(color=_rgba(C_UNM, 0.85), line=dict(width=0)),
-                legendgroup='shared', visible=_show('Unmet demand'),
-            ), row=1, col=1)
-        if x_fut:
-            fig.add_trace(go.Bar(
-                x=x_fut, y=ref_data['demand'][n_hist:], name='Forecast demand',
-                marker=_hatch_marker(C_DEM, alpha=0.18),
-                legendgroup='shared', visible=_show('Forecast demand'),
-            ), row=1, col=1)
+    if x_pre:
+        fig.add_trace(go.Bar(
+            x=x_pre, y=ref_data['hist_demand_values'], name='Actual demand',
+            marker=dict(color=_rgba(C_DEM, 0.28), line=dict(width=0)),
+            legendgroup='shared', visible=_show('Actual demand'),
+        ), row=1, col=1)
+    if x_plan:
+        fig.add_trace(go.Bar(
+            x=x_plan, y=ref_data['demand'][:n_plan], name='Actual demand',
+            marker=dict(color=_rgba(C_DEM, 0.28), line=dict(width=0)),
+            showlegend=not x_pre, legendgroup='shared', visible=_show('Actual demand'),
+        ), row=1, col=1)
+        fig.add_trace(go.Bar(
+            x=x_plan, y=ref_data['unmet'][:n_plan], name='Unmet demand',
+            marker=dict(color=_rgba(C_UNM, 0.85), line=dict(width=0)),
+            legendgroup='shared', visible=_show('Unmet demand'),
+        ), row=1, col=1)
+    if x_proj:
+        fig.add_trace(go.Bar(
+            x=x_proj, y=ref_data['demand'][n_plan:], name='Forecast demand',
+            marker=_hatch_marker(C_DEM, alpha=0.18),
+            legendgroup='shared', visible=_show('Forecast demand'),
+        ), row=1, col=1)
 
     for i, run in enumerate(runs):
         color = RUN_COLORS[i % len(RUN_COLORS)]
@@ -660,20 +604,15 @@ def build_comparison_figure(
         run_label = _run_column_name(run, i)
         lg = f'run{i}'
 
-        # Inventory and orders placed in planning period (x_fut) for new mode, or all x for legacy
-        inv_x = x_fut if has_hist else x
-        ord_x = x_fut if has_hist else x
-        cost_x = x_fut if has_hist else x
-
         fig.add_trace(go.Scatter(
-            x=inv_x, y=data['inventory_after_arrival'],
+            x=x_agent, y=data['inventory_after_arrival'],
             name=f'{run_label} · Inventory',
             mode='lines', line=dict(color=color, width=2.2),
             legendgroup=lg, visible=_show('Inventory (after arrival)'),
         ), row=1, col=1)
 
         fig.add_trace(go.Scatter(
-            x=ord_x, y=data['orders'],
+            x=x_agent, y=data['orders'],
             name=f'{run_label} · Orders',
             mode='lines', line=dict(color=color, width=2.0, dash='dot'),
             legendgroup=lg, visible=_show('Order qty'),
@@ -681,44 +620,34 @@ def build_comparison_figure(
 
         weekly_total = data['hold_c'] + data['ord_c'] + data['lost_c']
         fig.add_trace(go.Scatter(
-            x=cost_x, y=weekly_total,
+            x=x_agent, y=weekly_total,
             name=f'{run_label} · Weekly total cost',
             mode='lines', line=dict(color=color, width=2.0),
             legendgroup=lg, visible=_show('Weekly total cost'),
         ), row=3, col=1)
 
-        if has_hist:
-            if x_fut:
-                fig.add_trace(go.Scatter(
-                    x=x_fut, y=data['cum_cost'],
-                    name=f'{run_label} · Cumulative cost',
-                    mode='lines', line=dict(color=color, width=2.2),
-                    legendgroup=lg, visible=_show('Cumulative cost'),
-                ), row=4, col=1)
-        else:
-            if n_hist:
-                fig.add_trace(go.Scatter(
-                    x=x[:n_hist], y=data['cum_cost'][:n_hist],
-                    name=f'{run_label} · Cumulative cost',
-                    mode='lines', line=dict(color=color, width=2.2),
-                    legendgroup=lg, visible=_show('Cumulative cost'),
-                ), row=4, col=1)
-            if x_fut:
-                jx = x[n_hist - 1:]
-                jy = data['cum_cost'][n_hist - 1:]
-                fig.add_trace(go.Scatter(
-                    x=jx, y=jy,
-                    name=f'{run_label} · Projected cumulative',
-                    mode='lines',
-                    line=dict(color=color, width=2.0, dash='dash'),
-                    legendgroup=lg, visible=_show('Projected cumulative cost'),
-                ), row=4, col=1)
+        if x_plan:
+            fig.add_trace(go.Scatter(
+                x=x_plan, y=data['cum_cost'][:n_plan],
+                name=f'{run_label} · Cumulative cost',
+                mode='lines', line=dict(color=color, width=2.2),
+                legendgroup=lg, visible=_show('Cumulative cost'),
+            ), row=4, col=1)
+        if x_proj:
+            jx = x_agent[n_plan - 1:]
+            jy = data['cum_cost'][n_plan - 1:]
+            fig.add_trace(go.Scatter(
+                x=jx, y=jy,
+                name=f'{run_label} · Projected cumulative',
+                mode='lines',
+                line=dict(color=color, width=2.0, dash='dash'),
+                legendgroup=lg, visible=_show('Projected cumulative cost'),
+            ), row=4, col=1)
 
     if base_stock_results is None and runs:
         base_stock_results = getattr(runs[0], 'base_stock_results', None) or []
 
-    plot_x = x_fut if has_hist else (x_hist if x_hist else x)
-    _add_baseline_traces(fig, base_stock_results, plot_x, visible_baselines)
+    _add_baseline_traces(fig, base_stock_results, x_plan, visible_baselines)
 
     week_labels = [str(w) for w in weeks]
     tick_step = max(1, len(weeks) // 24)
