@@ -511,7 +511,7 @@ def list_scenarios(file_path):
 
 def suggest_max_order_qty(demand_data: np.ndarray) -> int:
     """Return a sensible order cap: 3× peak weekly demand, minimum 10."""
-    return max(1, int(np.max(demand_data)) * 3)
+    return max(1, int(np.max(demand_data)) * 4)
 
 
 def list_product_location_pairs(file_path):
@@ -691,7 +691,7 @@ def _oracle_order_plan(demand_arr, lead_time, max_order_qty, initial_inventory=0
 
 def run_base_stock_policy(
     S, demand_data, week_labels, lead_time, initial_inventory,
-    holding_cost=13, ordering_cost=60, lost_sales_cost=2500,
+    holding_cost=13, ordering_cost=60, lost_sales_cost=250,
 ):
     """Simulate a fixed base-stock policy: order_qty = max(0, S - inventory_position).
     Thin wrapper around the shared `_simulate_policy` simulator."""
