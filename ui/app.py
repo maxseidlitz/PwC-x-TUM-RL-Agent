@@ -6,6 +6,7 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import streamlit as st
 import pandas as pd
 
@@ -25,6 +26,7 @@ from inventory_ppo import (  # noqa: E402
     list_products,
     list_products_from_csv,
     list_scenarios,
+    load_csv_scenarios,
     load_data,
     run_training_pipeline,
     suggest_max_order_qty,
@@ -235,7 +237,7 @@ def render_sidebar():
     # ------------------------------------------------------------------
     st.sidebar.subheader('Training')
     timesteps = st.sidebar.number_input('Timesteps', min_value=1000, value=10000, step=1000)
-    learning_rate = st.sidebar.number_input('Learning rate', min_value=1e-5, max_value=1e-1, value=1e-3, format='%.5f')
+    learning_rate = st.sidebar.number_input('Learning rate', min_value=1e-5, max_value=1e-1, value=5e-4, format='%.5f')
 
     st.sidebar.subheader('Cost Model')
     holding_cost = st.sidebar.number_input('Holding cost (€/unit)', min_value=0.0, value=13.0)
@@ -244,12 +246,15 @@ def render_sidebar():
 
     st.sidebar.subheader('Environment')
     _suggested_qty = 200
-    if not use_csv:
-        try:
+    try:
+        if use_csv:
+            csv_scenarios, _ = load_csv_scenarios(csv_path, product, location)
+            demand_data = np.mean([s['demand'] for s in csv_scenarios], axis=0)
+        else:
             demand_data, *_ = load_data(DATA_FILE, product, location)
-            _suggested_qty = suggest_max_order_qty(demand_data)
-        except Exception:
-            pass
+        _suggested_qty = suggest_max_order_qty(demand_data)
+    except Exception:
+        pass
     max_order_qty = st.sidebar.number_input(
         'Max order qty (units)', min_value=1, max_value=5000, value=_suggested_qty,
         help=f'Suggested: {_suggested_qty} (3× peak weekly demand). '
