@@ -17,6 +17,7 @@ Sections:
 import argparse
 import json
 import math
+import multiprocessing as mp
 import re
 import sys
 import warnings
@@ -1806,4 +1807,5 @@ def main():
 
 
 if __name__ == "__main__":
+    mp.set_start_method('spawn', force=True)
     main()
