@@ -171,18 +171,54 @@ def ppo_kpis_for_table(total_cost, service_level, total_ordered, avg_inventory):
     }
 
 
+def _policy_display_name(bs):
+    variant = bs.get('variant', 'middle')
+    label = bs.get('label', BS_VARIANT_LABELS.get(variant, variant))
+    S = bs.get('S')
+    policy_name = f'{label} (S={S})' if S is not None else label
+    if bs.get('theoretical'):
+        policy_name += ' [theoretical]'
+    return policy_name
+
+
 def build_policy_comparison_df(ppo_kpis, base_stock_results):
     rows = [{'Policy': 'PPO Agent', **ppo_kpis}]
     for bs in base_stock_results or []:
-        variant = bs.get('variant', 'middle')
-        label = bs.get('label', BS_VARIANT_LABELS.get(variant, variant))
-        S = bs.get('S')
-        policy_name = f'{label} (S={S})' if S is not None else label
-        if bs.get('theoretical'):
-            policy_name += ' [theoretical]'
         rows.append({
-            'Policy': policy_name,
+            'Policy': _policy_display_name(bs),
             **bs.get('kpis', {}),
+        })
+    return pd.DataFrame(rows)
+
+
+COST_BREAKDOWN_COLUMNS = ['Holding', 'Ordering', 'Lost Sales', 'Steuerbar (H+L)']
+
+
+def _cost_breakdown(records):
+    """Sum a policy's three weekly cost components.
+
+    'Steuerbar' (controllable) deliberately excludes ordering cost: at a fixed price
+    per unit the purchase spend is driven by demand, not by the replenishment decision,
+    so holding + lost sales is the part a policy can actually move.
+    """
+    holding = sum(float(r['holding_cost_total']) for r in records)
+    ordering = sum(float(r['ordering_cost_total']) for r in records)
+    lost = sum(float(r['lost_sales_cost_total']) for r in records)
+    return {
+        'Holding': holding,
+        'Ordering': ordering,
+        'Lost Sales': lost,
+        'Steuerbar (H+L)': holding + lost,
+    }
+
+
+def build_cost_breakdown_df(ppo_records, base_stock_results):
+    """Per-policy cost decomposition — shows *where* a policy wins or loses, not just by how much."""
+    rows = [{'Policy': 'PPO Agent', **_cost_breakdown(ppo_records or [])}]
+    for bs in base_stock_results or []:
+        rows.append({
+            'Policy': _policy_display_name(bs),
+            **_cost_breakdown(bs.get('records') or []),
         })
     return pd.DataFrame(rows)
 
@@ -199,18 +235,34 @@ POLICY_METRIC_LOWER_IS_BETTER = {
 _WIN_CELL_STYLE = f'background-color: {WIN_BG}; color: {WIN_TEXT}; font-weight: 700;'
 
 
-def _highlight_column_winner(col: pd.Series) -> list[str]:
-    lower_is_better = POLICY_METRIC_LOWER_IS_BETTER.get(col.name)
-    if lower_is_better is None or col.dropna().empty:
+def _highlight_best(col: pd.Series, lower_is_better: bool) -> list[str]:
+    if col.dropna().empty:
         return ['' for _ in col]
     target = col.min() if lower_is_better else col.max()
     return [_WIN_CELL_STYLE if v == target else '' for v in col]
+
+
+def _highlight_column_winner(col: pd.Series) -> list[str]:
+    lower_is_better = POLICY_METRIC_LOWER_IS_BETTER.get(col.name)
+    if lower_is_better is None:
+        return ['' for _ in col]
+    return _highlight_best(col, lower_is_better)
 
 
 def style_policy_comparison(df: pd.DataFrame):
     """Highlight, per KPI column, the policy row that wins that metric."""
     metric_cols = [c for c in POLICY_METRIC_LOWER_IS_BETTER if c in df.columns]
     return df.style.apply(_highlight_column_winner, subset=metric_cols)
+
+
+def style_cost_breakdown(df: pd.DataFrame):
+    """Highlight the cheapest policy per cost column (lower is better throughout)."""
+    cost_cols = [c for c in COST_BREAKDOWN_COLUMNS if c in df.columns]
+    return (
+        df.style
+        .apply(_highlight_best, lower_is_better=True, subset=cost_cols)
+        .format('€{:,.0f}', subset=cost_cols)
+    )
 
 
 def baseline_by_variant(base_stock_results, variant):

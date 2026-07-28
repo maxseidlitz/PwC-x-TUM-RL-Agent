@@ -39,10 +39,12 @@ from dashboard import (  # noqa: E402
     baseline_by_variant,
     build_comparison_figure,
     build_dashboard_figure,
+    build_cost_breakdown_df,
     build_policy_comparison_df,
     compute_comparison_kpis,
     format_metric_delta,
     ppo_kpis_for_table,
+    style_cost_breakdown,
     style_policy_comparison,
 )
 from run_loader import (  # noqa: E402
@@ -448,6 +450,13 @@ def render_current_run_tab(result):
         st.caption('Policy comparison (PPO vs. Base Stock baselines) · highlighted cell = best value per column')
         policy_df = build_policy_comparison_df(ppo_table_kpis, base_stock_results)
         st.dataframe(style_policy_comparison(policy_df), width='stretch', hide_index=True)
+
+        st.caption(
+            'Cost breakdown per policy · **Steuerbar (H+L)** = holding + lost sales, i.e. the share a '
+            'replenishment policy can actually influence (ordering spend is driven by demand, not by the policy)'
+        )
+        cost_df = build_cost_breakdown_df(display_records, base_stock_results)
+        st.dataframe(style_cost_breakdown(cost_df), width='stretch', hide_index=True)
 
     cfg = result.config
     csv_path_used = cfg.get('csv_path', '') if isinstance(cfg, dict) else getattr(cfg, 'csv_path', '')
