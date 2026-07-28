@@ -140,25 +140,31 @@ def _add_baseline_traces(fig, base_stock_results, plot_x, visible_baselines=None
             opacity = 0.9
         lg = f'bs_{variant}'
 
+        # Only the first trace gets a legend entry (the rest share its legendgroup with
+        # showlegend=False) — one baseline used to add 4 near-identical rows to the legend
+        # ("· Inventory" / "· Orders" / "· Weekly cost" / "· Cumulative"), which is what
+        # pushed the legend tall enough to overlap the title. With legend.groupclick=
+        # 'togglegroup' (set once in update_layout), clicking that single entry still
+        # shows/hides all 4 of the baseline's traces together.
         fig.add_trace(go.Scatter(
-            x=plot_x, y=inv, name=f'{name_prefix} · Inventory',
+            x=plot_x, y=inv, name=name_prefix,
             mode='lines', line=line_kwargs, opacity=opacity,
             legendgroup=lg,
         ), row=1, col=1)
         fig.add_trace(go.Scatter(
             x=plot_x, y=orders, name=f'{name_prefix} · Orders',
             mode='lines', line=line_kwargs, opacity=opacity,
-            legendgroup=lg,
+            legendgroup=lg, showlegend=False,
         ), row=2, col=1)
         fig.add_trace(go.Scatter(
             x=plot_x, y=hold + ord_c + lost, name=f'{name_prefix} · Weekly cost',
             mode='lines', line=line_kwargs, opacity=opacity,
-            legendgroup=lg,
+            legendgroup=lg, showlegend=False,
         ), row=3, col=1)
         fig.add_trace(go.Scatter(
             x=plot_x, y=cum, name=f'{name_prefix} · Cumulative',
             mode='lines', line=line_kwargs, opacity=opacity,
-            legendgroup=lg,
+            legendgroup=lg, showlegend=False,
         ), row=4, col=1)
 
 
@@ -434,17 +440,17 @@ def build_dashboard_figure(records, product, location, future_records=None,
                 x=x_fut, y=data['inventory_after_arrival'], name='Inventory (after arrival)',
                 mode='lines', line=dict(color=C_INV, width=2.2),
                 fill='tozeroy', fillcolor=_rgba(C_INV, 0.15),
-                legendgroup='p1', visible=_show('Inventory (after arrival)'),
+                visible=_show('Inventory (after arrival)'),
             ), row=1, col=1)
             fig.add_trace(go.Bar(
                 x=x_fut, y=data['demand'], name='Forecast demand',
                 marker=_hatch_marker(C_DEM, alpha=0.18),
-                legendgroup='p1', visible=_show('Forecast demand'),
+                visible=_show('Forecast demand'),
             ), row=1, col=1)
             fig.add_trace(go.Bar(
                 x=x_fut, y=data['unmet'], name='Unmet demand',
                 marker=dict(color=_rgba(C_UNM, 0.85), line=dict(width=0)),
-                legendgroup='p1', visible=_show('Unmet demand'),
+                visible=_show('Unmet demand'),
             ), row=1, col=1)
 
         # Panel 2 — planned orders in future period only
@@ -452,7 +458,7 @@ def build_dashboard_figure(records, product, location, future_records=None,
             fig.add_trace(go.Bar(
                 x=x_fut, y=data['orders'], name='Order qty',
                 marker=dict(color=_rgba(C_ORD, 0.85), line=dict(width=0)),
-                legendgroup='p2', visible=_show('Order qty'),
+                visible=_show('Order qty'),
             ), row=2, col=1)
 
         # Panel 3 — costs in future period only
@@ -462,17 +468,17 @@ def build_dashboard_figure(records, product, location, future_records=None,
             fig.add_trace(go.Bar(
                 x=x_fut, y=bh, name='Holding',
                 marker=dict(color=_rgba(C_HLD, 0.90), line=dict(width=0)),
-                legendgroup='p3', visible=_show('Holding'),
+                visible=_show('Holding'),
             ), row=3, col=1)
             fig.add_trace(go.Bar(
                 x=x_fut, y=data['ord_c'], name='Ordering',
                 marker=dict(color=_rgba(C_ORC, 0.90), line=dict(width=0)),
-                base=bh, legendgroup='p3', visible=_show('Ordering'),
+                base=bh, visible=_show('Ordering'),
             ), row=3, col=1)
             fig.add_trace(go.Bar(
                 x=x_fut, y=data['lost_c'], name='Lost sales',
                 marker=dict(color=_rgba(C_LST, 0.90), line=dict(width=0)),
-                base=bo, legendgroup='p3', visible=_show('Lost sales'),
+                base=bo, visible=_show('Lost sales'),
             ), row=3, col=1)
 
         # Panel 4 — cumulative cost in future period only
@@ -481,7 +487,7 @@ def build_dashboard_figure(records, product, location, future_records=None,
                 x=x_fut, y=data['cum_cost'], name='Cumulative cost',
                 mode='lines', line=dict(color=C_LST, width=2.2),
                 fill='tozeroy', fillcolor=_rgba(C_LST, 0.12),
-                legendgroup='p4', visible=_show('Cumulative cost'),
+                visible=_show('Cumulative cost'),
             ), row=4, col=1)
 
         plot_x = x_fut
@@ -495,13 +501,13 @@ def build_dashboard_figure(records, product, location, future_records=None,
             x=x, y=data['inventory_after_arrival'], name='Inventory (after arrival)',
             mode='lines', line=dict(color=C_INV, width=2.2),
             fill='tozeroy', fillcolor=_rgba(C_INV, 0.15),
-            legendgroup='p1', visible=_show('Inventory (after arrival)'),
+            visible=_show('Inventory (after arrival)'),
         ), row=1, col=1)
         if x_fut:
             fig.add_trace(go.Bar(
                 x=x_fut, y=data['demand'][n_hist:], name='Forecast demand',
                 marker=_hatch_marker(C_DEM, alpha=0.18),
-                legendgroup='p1', visible=_show('Forecast demand'),
+                visible=_show('Forecast demand'),
             ), row=1, col=1)
 
         # Panel 2
@@ -509,7 +515,7 @@ def build_dashboard_figure(records, product, location, future_records=None,
             fig.add_trace(go.Bar(
                 x=x_fut, y=data['orders'][n_hist:], name='Projected order qty',
                 marker=_hatch_marker(C_ORD, alpha=0.35),
-                legendgroup='p2', visible=_show('Projected order qty'),
+                visible=_show('Projected order qty'),
             ), row=2, col=1)
 
         # Panel 3 — manually stacked costs (overlay mode)
@@ -519,17 +525,17 @@ def build_dashboard_figure(records, product, location, future_records=None,
             fig.add_trace(go.Bar(
                 x=x_fut, y=bf, name='Holding (proj.)',
                 marker=_hatch_marker(C_HLD, alpha=0.35),
-                showlegend=False, legendgroup='p3', visible=_show('Holding'),
+                showlegend=False, visible=_show('Holding'),
             ), row=3, col=1)
             fig.add_trace(go.Bar(
                 x=x_fut, y=data['ord_c'][n_hist:], name='Ordering (proj.)',
                 marker=_hatch_marker(C_ORC, alpha=0.35), base=bf,
-                showlegend=False, legendgroup='p3', visible=_show('Ordering'),
+                showlegend=False, visible=_show('Ordering'),
             ), row=3, col=1)
             fig.add_trace(go.Bar(
                 x=x_fut, y=data['lost_c'][n_hist:], name='Lost sales (proj.)',
                 marker=_hatch_marker(C_LST, alpha=0.35), base=bof,
-                showlegend=False, legendgroup='p3', visible=_show('Lost sales'),
+                showlegend=False, visible=_show('Lost sales'),
             ), row=3, col=1)
 
         # Panel 4
@@ -538,7 +544,7 @@ def build_dashboard_figure(records, product, location, future_records=None,
                 x=x[:n_hist], y=data['cum_cost'][:n_hist], name='Cumulative cost',
                 mode='lines', line=dict(color=C_LST, width=2.2),
                 fill='tozeroy', fillcolor=_rgba(C_LST, 0.12),
-                legendgroup='p4', visible=_show('Cumulative cost'),
+                visible=_show('Cumulative cost'),
             ), row=4, col=1)
         if x_fut:
             jx = x[n_hist - 1:]
@@ -547,7 +553,7 @@ def build_dashboard_figure(records, product, location, future_records=None,
                 x=jx, y=jy, name='Projected cumulative cost',
                 mode='lines',
                 line=dict(color=_rgba(C_LST, 0.55), width=2.2, dash='dash'),
-                legendgroup='p4', visible=_show('Projected cumulative cost'),
+                visible=_show('Projected cumulative cost'),
             ), row=4, col=1)
 
         plot_x = x_fut if x_fut else x
@@ -571,11 +577,19 @@ def build_dashboard_figure(records, product, location, future_records=None,
         paper_bgcolor=BG,
         plot_bgcolor=PANEL,
         font=dict(family=FONT_FAMILY_PLOTLY, size=10, color=TEXT),
+        # Vertical legend on the right rather than a horizontal strip above the plot:
+        # with up to ~8 baselines the horizontal legend wrapped several rows and grew
+        # tall enough to cover the title. A side legend scales with item *count*
+        # (vertically, next to a 900px-tall figure) instead of fighting the title for
+        # the same horizontal band. groupclick='togglegroup' makes each baseline's one
+        # legend entry expand/collapse all 4 of its traces together (see
+        # _add_baseline_traces, which now emits only that one entry per baseline).
         legend=dict(
-            orientation='h', yanchor='bottom', y=1.02, x=0,
+            orientation='v', x=1.01, xanchor='left', y=1, yanchor='top',
             bgcolor='rgba(255,255,255,0.92)', bordercolor=GRID, borderwidth=1,
+            font=dict(size=10), tracegroupgap=2, groupclick='togglegroup',
         ),
-        margin=dict(l=60, r=30, t=100, b=60),
+        margin=dict(l=60, r=260, t=80, b=60),
         hovermode='x unified',
     )
 
