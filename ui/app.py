@@ -494,7 +494,7 @@ def render_current_run_tab(result):
             st.caption(caption)
 
         st.caption(
-            'Cost breakdown per policy · **Steuerbar (H+L)** = holding + lost sales, i.e. the share a '
+            'Cost breakdown per policy · **Controllable (H+L)** = holding + lost sales, i.e. the share a '
             'replenishment policy can actually influence (ordering spend is driven by demand, not by the policy)'
         )
         cost_df = build_cost_breakdown_df(display_records, base_stock_results)

@@ -236,15 +236,15 @@ def build_policy_comparison_df(ppo_kpis, base_stock_results, ppo_records=None,
     return pd.DataFrame(rows)
 
 
-COST_BREAKDOWN_COLUMNS = ['Holding', 'Ordering', 'Lost Sales', 'Steuerbar (H+L)']
+COST_BREAKDOWN_COLUMNS = ['Holding', 'Ordering', 'Lost Sales', 'Controllable (H+L)']
 
 
 def _cost_breakdown(records):
     """Sum a policy's three weekly cost components.
 
-    'Steuerbar' (controllable) deliberately excludes ordering cost: at a fixed price
-    per unit the purchase spend is driven by demand, not by the replenishment decision,
-    so holding + lost sales is the part a policy can actually move.
+    'Controllable' deliberately excludes ordering cost: at a fixed price per unit the
+    purchase spend is driven by demand, not by the replenishment decision, so holding +
+    lost sales is the part a policy can actually move.
     """
     holding = sum(float(r['holding_cost_total']) for r in records)
     ordering = sum(float(r['ordering_cost_total']) for r in records)
@@ -253,7 +253,7 @@ def _cost_breakdown(records):
         'Holding': holding,
         'Ordering': ordering,
         'Lost Sales': lost,
-        'Steuerbar (H+L)': holding + lost,
+        'Controllable (H+L)': holding + lost,
     }
 
 
