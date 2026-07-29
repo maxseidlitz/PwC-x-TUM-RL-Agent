@@ -34,6 +34,7 @@ from inventory_ppo import (  # noqa: E402
 from dashboard import (  # noqa: E402
     BASELINE_POLICY_OPTIONS,
     COMPARE_SERIES,
+    MARGINAL_COST_COLUMN,
     DEFAULT_COMPARE_VISIBLE,
     DEFAULT_VISIBLE,
     baseline_by_variant,
@@ -455,9 +456,42 @@ def render_current_run_tab(result):
     k5.metric('Forecast Weeks', len(display_records))
 
     if base_stock_results:
+        # result.config is a TrainingConfig for a fresh run but a plain dict when a
+        # saved run is reloaded — read both shapes.
+        def _cfg_value(key):
+            cfg_obj = result.config
+            if isinstance(cfg_obj, dict):
+                return cfg_obj.get(key)
+            return getattr(cfg_obj, key, None)
+
+        holding_cost_rate = _cfg_value('holding_cost')
+        ordering_cost_rate = _cfg_value('ordering_cost')
+        lost_sales_rate = _cfg_value('lost_sales_cost')
+
         st.caption('Policy comparison (PPO vs. Base Stock baselines) · highlighted cell = best value per column')
-        policy_df = build_policy_comparison_df(ppo_table_kpis, base_stock_results)
+        policy_df = build_policy_comparison_df(
+            ppo_table_kpis, base_stock_results,
+            ppo_records=display_records,
+            holding_cost=holding_cost_rate,
+            ordering_cost=ordering_cost_rate,
+        )
         st.dataframe(style_policy_comparison(policy_df), width='stretch', hide_index=True)
+
+        if MARGINAL_COST_COLUMN in policy_df.columns:
+            ppo_marginal = policy_df.loc[0, MARGINAL_COST_COLUMN]
+            caption = (
+                f'**Marginal €/Unit** = cost of ordering *one more* unit under that policy: '
+                f'€{ordering_cost_rate:,.0f} ordering + €{holding_cost_rate:,.0f}/week held '
+                f'(weeks of cover = avg. inventory ÷ avg. weekly demand). '
+                'Not highlighted — a policy can post a low value simply by under-stocking.'
+            )
+            if lost_sales_rate:
+                caption += (
+                    f' At PPO\'s €{ppo_marginal:,.2f}, an extra unit pays off once it prevents a '
+                    f'€{lost_sales_rate:,.0f} stockout with **{ppo_marginal / lost_sales_rate * 100:.1f} %** '
+                    'probability — which is why the agent stocks defensively.'
+                )
+            st.caption(caption)
 
         st.caption(
             'Cost breakdown per policy · **Steuerbar (H+L)** = holding + lost sales, i.e. the share a '

@@ -187,12 +187,51 @@ def _policy_display_name(bs):
     return policy_name
 
 
-def build_policy_comparison_df(ppo_kpis, base_stock_results):
-    rows = [{'Policy': 'PPO Agent', **ppo_kpis}]
+MARGINAL_COST_COLUMN = 'Marginal €/Unit'
+
+
+def _marginal_cost_per_unit(records, holding_cost, ordering_cost):
+    """Cost of ordering one *additional* unit under this policy's inventory regime.
+
+    ordering_cost is paid immediately; the extra unit then accrues holding_cost for as
+    long as it sits in stock. That dwell time comes from Little's Law — average stock
+    divided by average weekly demand — so demand is the denominator, and a policy that
+    runs leaner shows a genuinely lower marginal cost.
+
+    Note this is a diagnostic, not a quality score: a policy can post low marginal cost
+    precisely because it under-stocks and eats expensive stockouts instead (see
+    POLICY_METRIC_LOWER_IS_BETTER, which deliberately omits this column).
+    """
+    if not records:
+        return None
+    weeks = len(records)
+    total_demand = sum(float(r['actual_demand']) for r in records)
+    weekly_demand = total_demand / weeks if weeks else 0.0
+    if weekly_demand <= 0:
+        return None
+    avg_inventory = sum(float(r['inventory']) for r in records) / weeks
+    weeks_of_cover = avg_inventory / weekly_demand
+    return float(ordering_cost) + float(holding_cost) * weeks_of_cover
+
+
+def build_policy_comparison_df(ppo_kpis, base_stock_results, ppo_records=None,
+                               holding_cost=None, ordering_cost=None):
+    """Policy KPI table. Passing records + cost rates adds the marginal-cost column."""
+    show_marginal = (ppo_records is not None
+                     and holding_cost is not None and ordering_cost is not None)
+
+    def marginal(records):
+        if not show_marginal:
+            return {}
+        val = _marginal_cost_per_unit(records, holding_cost, ordering_cost)
+        return {MARGINAL_COST_COLUMN: val} if val is not None else {}
+
+    rows = [{'Policy': 'PPO Agent', **ppo_kpis, **marginal(ppo_records)}]
     for bs in base_stock_results or []:
         rows.append({
             'Policy': _policy_display_name(bs),
             **bs.get('kpis', {}),
+            **marginal(bs.get('records') or []),
         })
     return pd.DataFrame(rows)
 
@@ -231,6 +270,10 @@ def build_cost_breakdown_df(ppo_records, base_stock_results):
 
 # Per KPI column: whether the lowest ('total ordered' and 'avg inventory' — less
 # capital/handling overhead) or the highest ('service level') value wins.
+# MARGINAL_COST_COLUMN is deliberately absent: it is a diagnostic, not a score. The
+# leanest policy posts the lowest marginal cost even when it is the worst overall —
+# Base Stock (90 % SL) wins that column at €68.6 while costing the most in total —
+# so highlighting it as "best" would actively mislead.
 POLICY_METRIC_LOWER_IS_BETTER = {
     'Total Cost (€)': True,
     'Service Level (%)': False,
@@ -258,7 +301,10 @@ def _highlight_column_winner(col: pd.Series) -> list[str]:
 def style_policy_comparison(df: pd.DataFrame):
     """Highlight, per KPI column, the policy row that wins that metric."""
     metric_cols = [c for c in POLICY_METRIC_LOWER_IS_BETTER if c in df.columns]
-    return df.style.apply(_highlight_column_winner, subset=metric_cols)
+    styler = df.style.apply(_highlight_column_winner, subset=metric_cols)
+    if MARGINAL_COST_COLUMN in df.columns:
+        styler = styler.format('€{:,.2f}', subset=[MARGINAL_COST_COLUMN])
+    return styler
 
 
 def style_cost_breakdown(df: pd.DataFrame):
