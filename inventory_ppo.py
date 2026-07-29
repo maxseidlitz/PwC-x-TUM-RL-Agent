@@ -17,6 +17,7 @@ Sections:
 import argparse
 import json
 import math
+import multiprocessing as mp
 import re
 import sys
 import warnings
@@ -127,6 +128,11 @@ class TrainingConfig:
     ent_coef: float = 0.01  # keeps exploration away from premature 0 / max-order extremes
     n_steps: int = 2048
     batch_size: int = 64
+    # Makes a run reproducible: seeds PPO (weight init + action sampling) and the
+    # env's per-episode scenario draw. Same seed + same config ⇒ identical results.
+    # Because a single run's cost varies by double-digit percent across seeds,
+    # compare configurations over several seeds rather than trusting one run.
+    seed: int = 42
     verbose: int = 1
 
 
@@ -264,9 +270,12 @@ class SingleEchelonEnv(gym.Env):
         self.inventory = self.initial_inventory
         self.pipeline = [0] * self.lead_time
         self.prev_order_qty = 0
-        # In multi-scenario mode: draw a random scenario for this episode
+        # In multi-scenario mode: draw a random scenario for this episode.
+        # Uses the env's own seeded generator (set by super().reset(seed=...)) rather
+        # than the global np.random, so the scenario sequence is reproducible from the
+        # run's seed alone and independent of unrelated global RNG use.
         if self._demand_scenarios is not None:
-            idx = np.random.randint(0, len(self._demand_scenarios))
+            idx = int(self.np_random.integers(0, len(self._demand_scenarios)))
             self.demand_data = self._demand_scenarios[idx]
             self.forecast_data = self._demand_scenarios[idx]
         return self._get_obs(), {}
@@ -1243,7 +1252,11 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
         callbacks.append(ProgressCallback(config.timesteps, on_progress=progress_callback))
 
     if verbose:
-        print(f"Starting training for {config.timesteps} steps...")
+        print(f"Starting training for {config.timesteps} steps... (seed={config.seed})")
+    # Seed the env before PPO so the first episode's scenario draw is reproducible too;
+    # PPO(seed=...) then covers weight init and action sampling.
+    env.reset(seed=int(config.seed))
+    env.action_space.seed(int(config.seed))
     model = PPO(
         "MlpPolicy",
         env,
@@ -1255,6 +1268,7 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
         ent_coef=config.ent_coef,
         n_steps=effective_n_steps,
         batch_size=config.batch_size,
+        seed=int(config.seed),
     )
     model.learn(total_timesteps=config.timesteps, callback=callbacks or None)
     if verbose:
@@ -1781,6 +1795,8 @@ def main():
                         help='Lead time in weeks (required in CSV mode)')
     parser.add_argument('--initial-inventory', type=int, default=0,
                         help='Initial inventory level (required in CSV mode)')
+    parser.add_argument('--seed', type=int, default=TrainingConfig.seed,
+                        help='Random seed — same seed + same config reproduces a run exactly')
     args = parser.parse_args()
 
     config = TrainingConfig(
@@ -1791,6 +1807,7 @@ def main():
         lead_time=args.lead_time,
         initial_inventory=args.initial_inventory,
         timesteps=args.timesteps,
+        seed=args.seed,
         verbose=1,
     )
     try:
@@ -1806,4 +1823,5 @@ def main():
 
 
 if __name__ == "__main__":
+    mp.set_start_method('spawn', force=True)
     main()

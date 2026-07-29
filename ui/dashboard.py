@@ -140,25 +140,31 @@ def _add_baseline_traces(fig, base_stock_results, plot_x, visible_baselines=None
             opacity = 0.9
         lg = f'bs_{variant}'
 
+        # Only the first trace gets a legend entry (the rest share its legendgroup with
+        # showlegend=False) — one baseline used to add 4 near-identical rows to the legend
+        # ("· Inventory" / "· Orders" / "· Weekly cost" / "· Cumulative"), which is what
+        # pushed the legend tall enough to overlap the title. With legend.groupclick=
+        # 'togglegroup' (set once in update_layout), clicking that single entry still
+        # shows/hides all 4 of the baseline's traces together.
         fig.add_trace(go.Scatter(
-            x=plot_x, y=inv, name=f'{name_prefix} · Inventory',
+            x=plot_x, y=inv, name=name_prefix,
             mode='lines', line=line_kwargs, opacity=opacity,
             legendgroup=lg,
         ), row=1, col=1)
         fig.add_trace(go.Scatter(
             x=plot_x, y=orders, name=f'{name_prefix} · Orders',
             mode='lines', line=line_kwargs, opacity=opacity,
-            legendgroup=lg,
+            legendgroup=lg, showlegend=False,
         ), row=2, col=1)
         fig.add_trace(go.Scatter(
             x=plot_x, y=hold + ord_c + lost, name=f'{name_prefix} · Weekly cost',
             mode='lines', line=line_kwargs, opacity=opacity,
-            legendgroup=lg,
+            legendgroup=lg, showlegend=False,
         ), row=3, col=1)
         fig.add_trace(go.Scatter(
             x=plot_x, y=cum, name=f'{name_prefix} · Cumulative',
             mode='lines', line=line_kwargs, opacity=opacity,
-            legendgroup=lg,
+            legendgroup=lg, showlegend=False,
         ), row=4, col=1)
 
 
@@ -171,18 +177,54 @@ def ppo_kpis_for_table(total_cost, service_level, total_ordered, avg_inventory):
     }
 
 
+def _policy_display_name(bs):
+    variant = bs.get('variant', 'middle')
+    label = bs.get('label', BS_VARIANT_LABELS.get(variant, variant))
+    S = bs.get('S')
+    policy_name = f'{label} (S={S})' if S is not None else label
+    if bs.get('theoretical'):
+        policy_name += ' [theoretical]'
+    return policy_name
+
+
 def build_policy_comparison_df(ppo_kpis, base_stock_results):
     rows = [{'Policy': 'PPO Agent', **ppo_kpis}]
     for bs in base_stock_results or []:
-        variant = bs.get('variant', 'middle')
-        label = bs.get('label', BS_VARIANT_LABELS.get(variant, variant))
-        S = bs.get('S')
-        policy_name = f'{label} (S={S})' if S is not None else label
-        if bs.get('theoretical'):
-            policy_name += ' [theoretical]'
         rows.append({
-            'Policy': policy_name,
+            'Policy': _policy_display_name(bs),
             **bs.get('kpis', {}),
+        })
+    return pd.DataFrame(rows)
+
+
+COST_BREAKDOWN_COLUMNS = ['Holding', 'Ordering', 'Lost Sales', 'Steuerbar (H+L)']
+
+
+def _cost_breakdown(records):
+    """Sum a policy's three weekly cost components.
+
+    'Steuerbar' (controllable) deliberately excludes ordering cost: at a fixed price
+    per unit the purchase spend is driven by demand, not by the replenishment decision,
+    so holding + lost sales is the part a policy can actually move.
+    """
+    holding = sum(float(r['holding_cost_total']) for r in records)
+    ordering = sum(float(r['ordering_cost_total']) for r in records)
+    lost = sum(float(r['lost_sales_cost_total']) for r in records)
+    return {
+        'Holding': holding,
+        'Ordering': ordering,
+        'Lost Sales': lost,
+        'Steuerbar (H+L)': holding + lost,
+    }
+
+
+def build_cost_breakdown_df(ppo_records, base_stock_results):
+    """Per-policy cost decomposition — shows *where* a policy wins or loses, not just by how much."""
+    rows = [{'Policy': 'PPO Agent', **_cost_breakdown(ppo_records or [])}]
+    for bs in base_stock_results or []:
+        rows.append({
+            'Policy': _policy_display_name(bs),
+            **_cost_breakdown(bs.get('records') or []),
         })
     return pd.DataFrame(rows)
 
@@ -199,18 +241,34 @@ POLICY_METRIC_LOWER_IS_BETTER = {
 _WIN_CELL_STYLE = f'background-color: {WIN_BG}; color: {WIN_TEXT}; font-weight: 700;'
 
 
-def _highlight_column_winner(col: pd.Series) -> list[str]:
-    lower_is_better = POLICY_METRIC_LOWER_IS_BETTER.get(col.name)
-    if lower_is_better is None or col.dropna().empty:
+def _highlight_best(col: pd.Series, lower_is_better: bool) -> list[str]:
+    if col.dropna().empty:
         return ['' for _ in col]
     target = col.min() if lower_is_better else col.max()
     return [_WIN_CELL_STYLE if v == target else '' for v in col]
+
+
+def _highlight_column_winner(col: pd.Series) -> list[str]:
+    lower_is_better = POLICY_METRIC_LOWER_IS_BETTER.get(col.name)
+    if lower_is_better is None:
+        return ['' for _ in col]
+    return _highlight_best(col, lower_is_better)
 
 
 def style_policy_comparison(df: pd.DataFrame):
     """Highlight, per KPI column, the policy row that wins that metric."""
     metric_cols = [c for c in POLICY_METRIC_LOWER_IS_BETTER if c in df.columns]
     return df.style.apply(_highlight_column_winner, subset=metric_cols)
+
+
+def style_cost_breakdown(df: pd.DataFrame):
+    """Highlight the cheapest policy per cost column (lower is better throughout)."""
+    cost_cols = [c for c in COST_BREAKDOWN_COLUMNS if c in df.columns]
+    return (
+        df.style
+        .apply(_highlight_best, lower_is_better=True, subset=cost_cols)
+        .format('€{:,.0f}', subset=cost_cols)
+    )
 
 
 def baseline_by_variant(base_stock_results, variant):
@@ -376,7 +434,7 @@ def build_dashboard_figure(records, product, location, future_records=None,
             x=x_agent, y=data['inventory_after_arrival'], name='Inventory (after arrival)',
             mode='lines', line=dict(color=C_INV, width=2.2),
             fill='tozeroy', fillcolor=_rgba(C_INV, 0.15),
-            legendgroup='p1', visible=_show('Inventory (after arrival)'),
+            visible=_show('Inventory (after arrival)'),
         ), row=1, col=1)
 
     # ── Panel 2: Order quantities ───────────────────────────────────────
@@ -469,11 +527,19 @@ def build_dashboard_figure(records, product, location, future_records=None,
         paper_bgcolor=BG,
         plot_bgcolor=PANEL,
         font=dict(family=FONT_FAMILY_PLOTLY, size=10, color=TEXT),
+        # Vertical legend on the right rather than a horizontal strip above the plot:
+        # with up to ~8 baselines the horizontal legend wrapped several rows and grew
+        # tall enough to cover the title. A side legend scales with item *count*
+        # (vertically, next to a 900px-tall figure) instead of fighting the title for
+        # the same horizontal band. groupclick='togglegroup' makes each baseline's one
+        # legend entry expand/collapse all 4 of its traces together (see
+        # _add_baseline_traces, which now emits only that one entry per baseline).
         legend=dict(
-            orientation='h', yanchor='bottom', y=1.02, x=0,
+            orientation='v', x=1.01, xanchor='left', y=1, yanchor='top',
             bgcolor='rgba(255,255,255,0.92)', bordercolor=GRID, borderwidth=1,
+            font=dict(size=10), tracegroupgap=2, groupclick='togglegroup',
         ),
-        margin=dict(l=60, r=30, t=100, b=60),
+        margin=dict(l=60, r=260, t=80, b=60),
         hovermode='x unified',
     )
 

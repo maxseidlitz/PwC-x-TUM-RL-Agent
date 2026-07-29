@@ -4,34 +4,32 @@ This project implements a **Single-Echelon Inventory Optimization** system using
 
 ## Features
 
-- **Custom Gymnasium Environment**: Tailored for inventory management with support for lead times and pipeline inventory. Supports multi-scenario training: the agent sees a randomly drawn demand scenario on each episode reset, enabling generalization across demand patterns.
-- **PPO Agent**: Utilizes `stable-baselines3` for robust reinforcement learning.
-- **Scenario-based Training**: Trains on generated demand scenarios from a CSV file instead of historical data. Each row in the CSV is one scenario; the agent is trained across all scenarios simultaneously.
-- **CLI Interface**: Easily configure experiments via command-line arguments.
-- **Streamlit UI**: Web interface for parameter configuration, training with progress/ETA, and an interactive Plotly dashboard.
-- **Detailed Analytics**: Provides step-by-step (weekly) breakdown of costs and actions during evaluation.
-- **Forward Projection**: Projects the trained policy through every scenario individually and averages results week-by-week.
-- **Base-Stock Baselines**: Computes conservative/middle/aggressive base-stock policies for comparison.
-- **Excel Export**: Saves all results to `results.xlsx` with three sheets — Summary, Historical, and Future Projection.
-- **Visualization**: Generates a multi-panel dashboard (`results.png`) covering inventory levels, order quantities, cost breakdown, and cumulative cost.
-
-
+- **Custom Gymnasium Environment**: Inventory management with lead times and pipeline inventory. Multi-scenario training: on each episode reset the agent sees a randomly drawn demand scenario, enabling generalization across demand patterns.
+- **PPO Agent**: Uses `stable-baselines3` with configurable hyperparameters (learning rate, entropy, GAE, order-smoothing penalty, seed for reproducibility).
+- **Scenario-based Training**: Trains on generated demand scenarios from a CSV (100,000 scenarios across 36 product/location combinations) instead of historical data alone.
+- **Benchmark Policies**: Compares PPO against service-level Base-Stock tiers (90%, 95%, cost-optimal Newsvendor, 99.9%), Forecast Order-up-to, EWMA Order-up-to, and a perfect-foresight oracle (theoretical upper bound).
+- **CLI Interface**: Configure experiments via command-line arguments.
+- **Streamlit UI**: Parameter configuration, training with progress/ETA, KPI deltas vs. a chosen baseline, cost-breakdown table, interactive Plotly dashboard, and run comparison.
+- **Detailed Analytics**: Weekly cost/action breakdown, per-scenario evaluation, and forward projection averaged across scenarios.
+- **Excel Export**: Saves results under `runs/<timestamp>_<product-slug>/` with Summary, Policy Comparison, Inventory Plan, Future Projection, and per-baseline sheets.
+- **Hyperparameter Tuning**: Batch sweeps via `tune.py` (explicit combos or full grid).
 
 ## Installation
 
 1. **Clone the repository**:
-  ```bash
+   ```bash
    git clone <repository-url>
    cd PwC-x-TUM-RL-Agent
-  ```
-2. **Install dependencies**:
-  It is recommended to use a virtual environment.
+   ```
 
-
+2. **Create a virtual environment** (recommended) and install dependencies:
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate   # Windows: .venv\Scripts\activate
+   pip install -r requirements.txt
+   ```
 
 ## Usage
-
-
 
 ### Streamlit UI (recommended)
 
@@ -41,11 +39,20 @@ Launch the web interface from the project root:
 streamlit run ui/app.py
 ```
 
-The UI automatically loads the default scenario CSV (`demand_scenarios/generated_demand_scenarios.csv`). You can optionally upload a different CSV file via the sidebar file uploader.
+The UI loads the default scenario CSV (`demand_scenarios/generated_demand_scenarios.csv`). You can upload a different CSV via the sidebar.
 
-Configure product, location, inventory parameters (lead time, initial inventory), training parameters, and cost model in the sidebar, then click **Start Training**. After training completes, explore KPIs and an interactive dashboard with togglable data series. Each run is saved under `runs/<timestamp>_<product-slug>/`.
+Configure product, location, optional scenario subset, inventory parameters (lead time, initial inventory), training settings, cost model, max order quantity, and forecast horizon in the sidebar, then click **Start Training**. Advanced PPO settings (gamma, entropy, smoothing penalty, …) live in a sidebar expander.
 
-Use the **Compare Runs** tab to overlay up to 5 saved runs: filter by product, location, and timesteps, review a KPI comparison table, and inspect overlaid charts (inventory, orders, weekly total cost, cumulative cost) to see how the policy improves across training runs.
+After training, explore:
+
+- **KPIs** with optional delta vs. a selected baseline policy
+- **Policy comparison** table (best cell highlighted per column)
+- **Cost breakdown** (holding / ordering / lost sales, plus controllable holding+lost-sales share)
+- **Interactive dashboard** with togglable series and baseline overlays
+
+Each run is saved under `runs/<timestamp>_<product-slug>/`.
+
+Use the **Compare Runs** tab to overlay up to 5 saved runs: filter by product, location, and timesteps, review a KPI comparison table, and inspect overlaid charts.
 
 ### Command line (CSV mode)
 
@@ -56,12 +63,13 @@ python inventory_ppo.py \
   --location "Logistics Hub Lissabon" \
   --lead-time 2 \
   --initial-inventory 0 \
-  --timesteps 50000
+  --timesteps 50000 \
+  --seed 42
 ```
 
-
-
 ### Command line (legacy Excel mode)
+
+Omit `--csv-path` (or pass an empty value) to use the Excel file:
 
 ```bash
 python inventory_ppo.py \
@@ -71,71 +79,67 @@ python inventory_ppo.py \
   --timesteps 10000
 ```
 
+### Hyperparameter tuning
 
+```bash
+python tune.py                   # PARAM_COMBOS (or PARAM_GRID if combos empty)
+python tune.py --out my_run.xlsx
+python tune.py --grid            # force full Cartesian grid
+```
+
+See [`markdown_notes/tune.md`](markdown_notes/tune.md) for details.
 
 ### CLI Arguments
 
-
 | Argument              | Description                                                            | Default                                            |
 | --------------------- | ---------------------------------------------------------------------- | -------------------------------------------------- |
-| `--csv-path`          | Path to scenario CSV file (CSV mode)                                   | `demand_scenarios/generated_demand_scenarios.csv`  |
-| `--file-path`         | Path to Excel data file (legacy mode, used when `--csv-path` is empty) | `Sample Data RL4IM UPDATED_with_scenarios_v3.xlsx` |
+| `--csv-path`          | Path to scenario CSV (CSV mode; empty → legacy Excel mode)             | *(empty — Excel mode unless set)*                  |
+| `--file-path`         | Path to Excel data file (legacy mode)                                  | `Sample Data RL4IM UPDATED_with_scenarios_v3.xlsx` |
 | `--product`           | Name of the product to optimize                                        | `Ice Cream Strawberry Flavor`                      |
 | `--location`          | Warehouse location                                                     | `Logistics Hub Lissabon`                           |
 | `--lead-time`         | Lead time in weeks (CSV mode)                                          | `2`                                                |
 | `--initial-inventory` | Starting inventory level in units (CSV mode)                           | `0`                                                |
-| `--timesteps`         | Number of training iterations                                          | `10000`                                            |
+| `--timesteps`         | Number of training timesteps                                           | `10000`                                            |
+| `--seed`              | Random seed (PPO + scenario draws; same seed + config ⇒ same run)      | `42`                                               |
 
-
-
+Further training options (costs, `max_order_qty`, PPO hyperparameters, …) are available via `TrainingConfig` / the Streamlit UI.
 
 ## Data Structure
 
-
-
 ### Scenario CSV (primary)
 
-The file at `demand_scenarios/generated_demand_scenarios.csv` drives training. It must have exactly three metadata columns followed by week columns:
-
+`demand_scenarios/generated_demand_scenarios.csv` — **100,000** scenarios over **36** product/location combinations (5 products × logistics hubs/plants), weeks `18.2026`–`29.2027` (64 weeks).
 
 | Col 1   | Col 2    | Col 3           | `18.2026` | `19.2026` | …   |
 | ------- | -------- | --------------- | --------- | --------- | --- |
 | Product | Location | Scenario_Number | 120       | 180       | …   |
 
-
-- The header names of the first three columns are flexible (e.g. `Product` or `Product_Name` both work).
-- Week columns use the format `KW.YYYY` (e.g. `18.2026`).
-- Each row is one independent demand scenario. All scenarios for the same product/location combination are used together during training.
-- Lead time and initial inventory are **not** in the CSV — they are supplied via the UI sidebar or the `--lead-time` / `--initial-inventory` CLI flags.
-
-
+- Header names of the first three columns are flexible (e.g. `Product` or `Product_Name`).
+- Week columns use `KW.YYYY` (e.g. `18.2026`).
+- Each row is one independent demand scenario. All scenarios for the same product/location are used together during training (UI can restrict to a subset).
+- Lead time and initial inventory are **not** in the CSV — supply them via the UI or `--lead-time` / `--initial-inventory`.
 
 ### Legacy Excel (optional)
 
-For backwards compatibility the original Excel format is still supported. It requires the sheets: **Demand**, **Current Inventory**, **Lead Time**, and **Forecast**. This mode is used automatically when no CSV path is provided.
+For backwards compatibility the original Excel format is still supported. It requires the sheets: **Demand**, **Current Inventory**, **Lead Time**, and **Forecast**. Used when `--csv-path` is empty.
 
 ## Outputs
 
-After each run, artifacts are written to a dedicated folder:
+After each run, artifacts are written to:
 
 `runs/<YYYY-MM-DD_HHMMSS>_<product-slug>/`
 
-
-| File           | Contents                                                      |
-| -------------- | ------------------------------------------------------------- |
-| `config.json`  | All run parameters, timing, and summary KPIs                  |
-| `model.zip`    | Trained PPO model (Stable-Baselines3 format)                  |
-| `results.png`  | Static multi-panel dashboard (matplotlib)                     |
-| `results.xlsx` | **Summary**, **Historical**, and **Future Projection** sheets |
-| `records.json` | Serialized weekly records for UI reload and run comparison    |
-
-
-
+| File           | Contents                                                                 |
+| -------------- | ------------------------------------------------------------------------ |
+| `config.json`  | Run parameters, timing, and summary KPIs                                 |
+| `model.zip`    | Trained PPO model (Stable-Baselines3 format)                             |
+| `results.png`  | Static multi-panel dashboard (matplotlib)                                |
+| `results.xlsx` | Summary, Policy Comparison, Inventory Plan, Future Projection, baselines |
+| `records.json` | Serialized weekly records for UI reload and run comparison               |
 
 ### Excel Sheet Details
 
 **Summary**
-
 
 | Metric                | Description                                 |
 | --------------------- | ------------------------------------------- |
@@ -145,34 +149,45 @@ After each run, artifacts are written to a dedicated folder:
 | Avg Inventory (units) | Mean end-of-week inventory                  |
 | Forecast Weeks        | Number of weeks in the projection           |
 
+**Policy Comparison** — one row per policy (PPO + baselines) with the same KPI columns.
 
-**Historical & Future Projection columns**
+**Inventory Plan (PPO) & Future Projection columns**
 
-`Week`, `Due Week`, `Demand` (or `Forecast Demand`), `Arrived Qty`, `Order Qty`, `Unmet Demand`, `Inventory (End)`, `Holding Cost (€)`, `Ordering Cost (€)`, `Lost Sales Cost (€)`, `Total Cost (€)`
+`Week`, `Due Week`, `Forecast Demand`, `Arrived Qty`, `Order Qty`, `Unmet Demand` (plan only), `Inventory (End)`, `Holding Cost (€)`, `Ordering Cost (€)`, `Lost Sales Cost (€)`, `Total Cost (€)`
+
+Additional sheets export the weekly trajectory of each baseline variant.
 
 ## Cost Model
 
-The agent's reward is the negative of the total costs:
+The agent's economic reward is the negative of total costs:
 
-- **Holding Cost**: 13 € per unit in stock.
-- **Ordering Cost**: 60 € per unit ordered.
-- **Lost Sales Cost**: 2,500 € per unmet unit (lost-sales model, no backlogging).
+- **Holding Cost**: 13 € per unit in stock
+- **Ordering Cost**: 60 € per unit ordered
+- **Lost Sales Cost**: 2,500 € per unmet unit (lost-sales model, no backlogging)
 
 All cost parameters are configurable via the UI sidebar or `TrainingConfig`.
+
+Training can additionally apply an **order-smoothing penalty** (default `50.0`, scaled by `max_order_qty`) to discourage sawtooth ordering. That term affects learning only — KPIs and Excel exports use real economic costs.
 
 > **Unit convention:** all quantities are integers where **1 unit = 1,000 KG**
 > (e.g. a demand of 70 means 70,000 KG).
 
+## Project Layout
 
+| Path | Role |
+|------|------|
+| `inventory_ppo.py` | Environment, PPO pipeline, baselines, export, CLI |
+| `ui/` | Streamlit app, Plotly dashboard, TUM chart theme |
+| `tune.py` | Hyperparameter search |
+| `demand_scenarios/` | Generated demand scenario CSV |
+| `runs/` | Per-run artifacts |
+| `diagnostics/` | Validation / ablation scripts |
+| `markdown_notes/` | Technical documentation |
 
 ## Further Documentation
 
-- `[ALGORITHM.md](ALGORITHM.md)` — full technical reference: MDP formulation,
-environment dynamics, PPO, training pipeline, evaluation, benchmark policies,
-KPIs, design decisions, limitations, and potential improvements.
-- `[tune.md](tune.md)` — hyperparameter search via `tune.py`.
-
-
+- [`markdown_notes/ALGORITHM.md`](markdown_notes/ALGORITHM.md) — MDP formulation, environment dynamics, PPO, training pipeline, evaluation, benchmark policies, KPIs, design decisions, limitations
+- [`markdown_notes/tune.md`](markdown_notes/tune.md) — hyperparameter search via `tune.py`
 
 ## License
 

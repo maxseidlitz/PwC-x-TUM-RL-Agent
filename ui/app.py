@@ -40,10 +40,12 @@ from dashboard import (  # noqa: E402
     baseline_by_variant,
     build_comparison_figure,
     build_dashboard_figure,
+    build_cost_breakdown_df,
     build_policy_comparison_df,
     compute_comparison_kpis,
     format_metric_delta,
     ppo_kpis_for_table,
+    style_cost_breakdown,
     style_policy_comparison,
 )
 from run_loader import (  # noqa: E402
@@ -240,6 +242,12 @@ def render_sidebar():
     st.sidebar.subheader('Training')
     timesteps = st.sidebar.number_input('Timesteps', min_value=1000, value=10000, step=1000)
     learning_rate = st.sidebar.number_input('Learning rate', min_value=1e-5, max_value=1e-1, value=5e-4, format='%.5f')
+    seed = st.sidebar.number_input(
+        'Seed', min_value=0, max_value=2**31 - 1, value=int(TrainingConfig.seed), step=1,
+        help='Same seed + same settings reproduces a run exactly. Total cost varies by '
+             'double-digit percent between seeds, so compare configurations across '
+             'several seeds rather than trusting a single run.',
+    )
 
     st.sidebar.subheader('Cost Model')
     holding_cost = st.sidebar.number_input('Holding cost (€/unit)', min_value=0.0, value=13.0)
@@ -287,6 +295,7 @@ def render_sidebar():
             gamma=float(gamma),
             n_steps=int(n_steps),
             batch_size=int(batch_size),
+            seed=int(seed),
             verbose=0,
         )
     else:
@@ -305,6 +314,7 @@ def render_sidebar():
             gamma=float(gamma),
             n_steps=int(n_steps),
             batch_size=int(batch_size),
+            seed=int(seed),
             verbose=0,
         )
 
@@ -449,6 +459,13 @@ def render_current_run_tab(result):
         st.caption('Policy comparison (PPO vs. Base Stock baselines) · highlighted cell = best value per column')
         policy_df = build_policy_comparison_df(ppo_table_kpis, base_stock_results)
         st.dataframe(style_policy_comparison(policy_df), width='stretch', hide_index=True)
+
+        st.caption(
+            'Cost breakdown per policy · **Steuerbar (H+L)** = holding + lost sales, i.e. the share a '
+            'replenishment policy can actually influence (ordering spend is driven by demand, not by the policy)'
+        )
+        cost_df = build_cost_breakdown_df(display_records, base_stock_results)
+        st.dataframe(style_cost_breakdown(cost_df), width='stretch', hide_index=True)
 
     cfg = result.config
     csv_path_used = cfg.get('csv_path', '') if isinstance(cfg, dict) else getattr(cfg, 'csv_path', '')
