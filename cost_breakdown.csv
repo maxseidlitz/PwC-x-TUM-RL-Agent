@@ -1,9 +1,0 @@
-﻿Policy,Holding (EUR),Ordering (EUR),Lost Sales (EUR),Steuerbar (H+L) (EUR)
-PPO Agent,7829,144051,9905,17733
-Base Stock (90% SL) (S=98),20783,141262,170573,191356
-Base Stock (95% SL) (S=104),24980,143105,108781,133762
-"Base Stock (Cost-Optimal, 99.5% SL) (S=120)",37073,145924,31330,68403
-Base Stock (99.9% SL) (S=129),44182,146799,17371,61553
-Forecast Order-up-to,31179,145756,9528,40707
-EWMA Order-up-to,31568,145264,65102,96669
-Perfect-Foresight Oracle [theoretical],709,139248,9528,10238
