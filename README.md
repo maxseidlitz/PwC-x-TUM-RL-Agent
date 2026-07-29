@@ -172,6 +172,55 @@ Training can additionally apply an **order-smoothing penalty** (default `50.0`, 
 > **Unit convention:** all quantities are integers where **1 unit = 1,000 KG**
 > (e.g. a demand of 70 means 70,000 KG).
 
+## Validation Results
+
+### Generalization / overfitting check
+
+Two independent checks, both measuring cost on scenarios the agent trained on versus
+scenarios it never saw. **Neither shows significant overfitting.**
+
+| Check | Timesteps | Split | Seen | Unseen | Gap |
+|---|---:|---|---:|---:|---:|
+| Incidental holdout | 10,000 | none — agent randomly draws only ~6 % of the 2,778 scenarios | 237,225 € (n=167) | 236,495 € (n=400) | **−0.31 %** |
+| **True holdout** | **1,000,000** | **80/20, 555 scenarios withheld from training** | **210,517 € (n=400)** | **210,855 € (n=400)** | **+0.16 %** |
+
+Both gaps sit inside one standard error (±1,523 € and ±1,110 € respectively), so neither
+is statistically distinguishable from zero.
+
+The 1,000,000-timestep run with an explicit 80/20 split is the decisive one: at that
+budget the agent draws ~99.8 % of the scenario pool, so the incidental separation that
+protects the 10,000-timestep run no longer applies and a real holdout is required.
+
+**Why overfitting is structurally unlikely here:** the observation is 7 numbers —
+inventory, `lead_time` pipeline slots, `n_forecast_weeks` forecast values — and carries
+no scenario identifier. The policy cannot condition on *which* scenario it is in; it can
+only learn a state → order-quantity mapping. The network is also small (~9,500
+parameters) for a low-dimensional, smooth control problem.
+
+The observed weakness is the opposite failure mode — **underfitting and seed variance**:
+total cost spans 40 % across seeds (198k–278k € at 10,000 timesteps), and the default seed
+lands 25 % above the best achievable cost. Compare configurations as a **median over ≥5
+seeds** (`--seed`) rather than from a single run; a single-run delta below ~40 % is not
+distinguishable from seed noise.
+
+### Information available to each policy
+
+Several benchmark policies read the *realized* demand series as their "forecast", so they
+are not deployable as-is — they are upper bounds, not competitors. This matters when
+reading any benchmark table:
+
+| Policy | Lookahead | Source |
+|---|---|---|
+| Perfect-Foresight Oracle | full horizon | realized demand (flagged `theoretical`) |
+| PPO Agent | `n_forecast_weeks` (default 4) | realized demand |
+| Forecast Order-up-to | `lead_time + 1` (default 3) | realized demand |
+| EWMA Order-up-to | none | causal EWMA of past demand — the only lookahead-free forecast |
+| Base Stock (all SL variants) | none | fixed order-up-to level `S` |
+
+PPO therefore sees **one week further than the Forecast Order-up-to baseline it is compared
+against**; beating that baseline is not by itself evidence of leakage or overfitting. No
+policy in this table is evaluated under forecast error — that remains open work.
+
 ## Project Layout
 
 | Path | Role |
