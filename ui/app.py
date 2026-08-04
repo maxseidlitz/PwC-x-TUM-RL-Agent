@@ -45,6 +45,7 @@ from dashboard import (  # noqa: E402
     build_policy_comparison_df,
     compute_comparison_kpis,
     format_metric_delta,
+    kpi_scope_label,
     ppo_kpis_for_table,
     style_cost_breakdown,
     style_policy_comparison,
@@ -418,6 +419,15 @@ def render_current_run_tab(result):
     )
 
     st.subheader('Key Performance Indicators')
+
+    # RunResult carries split info since the train/test split landed; a session may still
+    # hold a result from an older code version, hence the tolerant getattr.
+    split_info = getattr(result, 'split', None) or {}
+    scope = kpi_scope_label(split_info)
+    if split_info.get('kpis_are_held_out'):
+        st.caption(f'✅ {scope}')
+    else:
+        st.warning(f'⚠️ {scope}')
 
     delta_col, _ = st.columns([1, 3])
     with delta_col:

@@ -31,6 +31,9 @@ def make_env(initial_inventory=0):
         initial_inventory=initial_inventory, holding_cost=HOLD,
         ordering_cost=ORDER, lost_sales_cost=LOST,
         max_order_qty=MAXQ, n_forecast_weeks=NFC,
+        # Pinned to the pre-forecast_mode behaviour so this ablation stays comparable to the
+        # numbers it was originally recorded against. Synthetic demand, so no leak concern.
+        forecast_mode='perfect',
     )
 
 
