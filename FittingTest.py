@@ -65,7 +65,7 @@ D_LOST_SALES_COST = 2500.0
 D_MAX_ORDER_QTY = 216
 D_N_FORECAST_WEEKS = 4
 D_INITIAL_INVENTORY = 0      # raised by the cold-start guard, exactly as the pipeline does
-D_ORDER_SMOOTHING = 50.0
+D_ORDER_SMOOTHING = 0 #50
 D_N_STEPS = 2048
 D_BATCH_SIZE = 64
 

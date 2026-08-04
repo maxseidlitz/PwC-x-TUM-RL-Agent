@@ -1,0 +1,110 @@
+{
+  "config": {
+    "csv_path": "/Users/maxseidlitz/1-CODING/GitHub/PwC_Study-RL-Agent/PwC-x-TUM-RL-Agent/demand_scenarios/generated_demand_scenarios.csv",
+    "product": "Ice Cream Strawberry Flavor",
+    "location": "Logistics Hub Lissabon",
+    "timesteps": 5000000,
+    "learning_rate": 0.0005,
+    "seeds": [
+      42,
+      1,
+      7,
+      123,
+      2024
+    ],
+    "lead_time": 2,
+    "holding_cost": 13.0,
+    "ordering_cost": 60.0,
+    "lost_sales_cost": 2500.0,
+    "max_order_qty": 216,
+    "n_forecast_weeks": 4,
+    "initial_inventory": 0,
+    "order_smoothing_penalty": 0,
+    "n_steps": 2048,
+    "batch_size": 64,
+    "test_fraction": 0.2,
+    "split_seed": 7,
+    "eval_every": 250000,
+    "eval_sample": 150,
+    "final_sample": 555,
+    "out_dir": "/Users/maxseidlitz/1-CODING/GitHub/PwC_Study-RL-Agent/PwC-x-TUM-RL-Agent/fitting_tests",
+    "effective_initial_inventory": 91
+  },
+  "split": {
+    "n_total": 2778,
+    "n_train": 2222,
+    "n_test": 556,
+    "test_fraction": 0.2,
+    "split_seed": 7
+  },
+  "per_seed": [
+    {
+      "timesteps": 5000000,
+      "train_mean": 206902.86306306307,
+      "train_std": 15101.417786526874,
+      "test_mean": 207870.27747747747,
+      "test_std": 16052.82763333952,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 42
+    },
+    {
+      "timesteps": 5000000,
+      "train_mean": 201760.53153153154,
+      "train_std": 15091.46970605068,
+      "test_mean": 202451.96756756757,
+      "test_std": 16077.732807842951,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 1
+    },
+    {
+      "timesteps": 5000000,
+      "train_mean": 226665.2018018018,
+      "train_std": 14660.988791758515,
+      "test_mean": 227513.04864864866,
+      "test_std": 15496.317975552616,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 7
+    },
+    {
+      "timesteps": 5000000,
+      "train_mean": 197575.35855855857,
+      "train_std": 14703.897699090185,
+      "test_mean": 198301.5945945946,
+      "test_std": 15610.801982721918,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 123
+    },
+    {
+      "timesteps": 5000000,
+      "train_mean": 175982.79279279278,
+      "train_std": 15036.966455089258,
+      "test_mean": 176923.5963963964,
+      "test_std": 16086.2402081811,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 2024
+    }
+  ],
+  "aggregate": {
+    "n_seeds": 5,
+    "median_train": 201760.53153153154,
+    "median_test": 202451.96756756757,
+    "median_gap_pct": 0.37405249685755865,
+    "mean_gap_abs": 834.7473873873881,
+    "between_seed_se": 55.377302974538175,
+    "between_seed_spread_pct": 28.593954273293686
+  },
+  "overfitting": true,
+  "underfitting": false,
+  "excess_vs_baseline_pct": 9.758547403829011,
+  "verdict": "OVERFITTING",
+  "best_baseline": {
+    "label": "Forecast Order-up-to",
+    "total_cost": 184452.12
+  },
+  "total_seconds": 10213.0
+}
