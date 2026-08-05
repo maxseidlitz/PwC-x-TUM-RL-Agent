@@ -19,26 +19,29 @@ This project implements a **Single-Echelon Inventory Optimization** system using
 - **Combo sweep**: `diagnostics/sweep_all_combos.py` trains every product/location pair (optionally restricted) across seeds in parallel.
 - **Regression tests**: 34 tests in `tests/` covering forecast causality (with a leak-positive control), checkpoint selection, split/criterion invariants, and stress transforms.
 
+
+
 ## Installation
 
 1. **Clone the repository**:
-   ```bash
+  ```bash
    git clone <repository-url>
    cd PwC-x-TUM-RL-Agent
-   ```
-
+  ```
 2. **Create a virtual environment** (recommended) and install dependencies:
-   ```bash
+  ```bash
    python -m venv .venv
    source .venv/bin/activate   # Windows: .venv\Scripts\activate
    pip install -r requirements.txt
-   ```
-
+  ```
    `stable-baselines3` pulls in **PyTorch** as a dependency (first install can take several minutes). `pytest` is listed in `requirements.txt` for the regression suite.
-
 3. **One-shot setup + full fit diagnosis** (optional): from the repo root, `./setup_and_run.sh` creates `.venv` if missing, installs requirements, checks that the demand CSV is present, and runs `FittingTest.py` with its default 5 seeds × 5M-step budget.
 
+
+
 ## Usage
+
+
 
 ### Streamlit UI (recommended)
 
@@ -78,6 +81,8 @@ python inventory_ppo.py \
 
 > **Default mismatch:** the CLI leaves `--csv-path` empty (legacy Excel mode) unless you pass it. `TrainingConfig` and the Streamlit UI default to the scenario CSV instead.
 
+
+
 ### Command line (legacy Excel mode)
 
 Omit `--csv-path` (or pass an empty value) to use the Excel file:
@@ -90,6 +95,8 @@ python inventory_ppo.py \
   --timesteps 10000
 ```
 
+
+
 ### Hyperparameter tuning
 
 ```bash
@@ -98,7 +105,7 @@ python tune.py --out my_run.xlsx
 python tune.py --grid            # force full Cartesian grid
 ```
 
-See [`markdown_notes/tune.md`](markdown_notes/tune.md) for details.
+See `[markdown_notes/tune.md](markdown_notes/tune.md)` for details.
 
 ### Combo sweep (all product/location pairs)
 
@@ -128,46 +135,58 @@ python FittingTest.py --seeds 42 1 --timesteps 200000   # quick smoke variant
 
 ### CLI Arguments
 
-| Argument              | Description                                                            | Default                                            |
-| --------------------- | ---------------------------------------------------------------------- | -------------------------------------------------- |
-| `--csv-path`          | Path to scenario CSV (CSV mode; empty → legacy Excel mode). CLI default is empty; `TrainingConfig` / UI default to the scenario CSV | *(empty — Excel mode unless set)* |
-| `--file-path`         | Path to Excel data file (legacy mode)                                  | `Sample Data RL4IM UPDATED_with_scenarios_v3.xlsx` |
-| `--product`           | Name of the product to optimize                                        | `Ice Cream Strawberry Flavor`                      |
-| `--location`          | Warehouse location                                                     | `Logistics Hub Lissabon`                           |
-| `--lead-time`         | Lead time in weeks (CSV mode)                                          | `2`                                                |
-| `--initial-inventory` | Starting inventory level in units (CSV mode)                           | `0`                                                |
-| `--timesteps`         | Number of training timesteps                                           | `10000`                                            |
-| `--seed`              | Random seed (PPO + scenario draws; same seed + config ⇒ same run)      | `42`                                               |
+
+| Argument              | Description                                                                                                                         | Default                                            |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `--csv-path`          | Path to scenario CSV (CSV mode; empty → legacy Excel mode). CLI default is empty; `TrainingConfig` / UI default to the scenario CSV | *(empty — Excel mode unless set)*                  |
+| `--file-path`         | Path to Excel data file (legacy mode)                                                                                               | `Sample Data RL4IM UPDATED_with_scenarios_v3.xlsx` |
+| `--product`           | Name of the product to optimize                                                                                                     | `Ice Cream Strawberry Flavor`                      |
+| `--location`          | Warehouse location                                                                                                                  | `Logistics Hub Lissabon`                           |
+| `--lead-time`         | Lead time in weeks (CSV mode)                                                                                                       | `2`                                                |
+| `--initial-inventory` | Starting inventory level in units (CSV mode)                                                                                        | `0`                                                |
+| `--timesteps`         | Number of training timesteps                                                                                                        | `10000`                                            |
+| `--seed`              | Random seed (PPO + scenario draws; same seed + config ⇒ same run)                                                                   | `42`                                               |
+
 
 Costs, `max_order_qty` and the PPO hyperparameters (`learning_rate`, `gamma`, `gae_lambda`, `clip_range`, `ent_coef`, `n_steps`, `batch_size`, `order_smoothing_penalty`) are set via `TrainingConfig` or the Streamlit UI. The fields governing forecast derivation and evaluation honesty are:
 
-| `TrainingConfig` field      | Description                                                                                          | Default  |
-| --------------------------- | ---------------------------------------------------------------------------------------------------- | -------- |
-| `forecast_mode`             | `ewma` \| `given` \| `perfect` \| `noisy` — how the observed forecast is derived (see Features)        | `ewma`   |
-| `forecast_ewma_alpha`       | Smoothing weight of the causal EWMA forecaster                                                        | `0.3`    |
-| `forecast_noise_sigma`      | Multiplicative noise σ; `noisy` mode only                                                             | `0.25`   |
-| `test_fraction`             | Share of scenarios held out for the reported KPIs; `0` trains on everything (KPIs are then in-sample) | `0.2`    |
-| `split_seed`                | Seed for the held-out split — independent of `seed`, so seed effects can't be confused with split effects | `7`  |
-| `validation_fraction`       | Share of the remaining scenarios reserved for checkpoint selection                                    | `0.15`   |
-| `checkpoint_every`          | Timesteps between checkpoints; `0` = auto (`timesteps // 20`, min 500). Rounded to a whole PPO rollout | `0`      |
-| `checkpoint_eval_scenarios` | Validation scenarios scored per checkpoint                                                            | `60`     |
-| `early_stopping_patience`   | Checkpoints without improvement before training stops; `0` disables early stopping                    | `4`      |
-| `checkpoint_min_delta_pct`  | Improvement required (in %) for a checkpoint to count as a new best                                   | `0.0`    |
+
+| `TrainingConfig` field      | Description                                                                                               | Default |
+| --------------------------- | --------------------------------------------------------------------------------------------------------- | ------- |
+| `forecast_mode`             | `ewma` | `given` | `perfect` | `noisy` — how the observed forecast is derived (see Features)              | `ewma`  |
+| `forecast_ewma_alpha`       | Smoothing weight of the causal EWMA forecaster                                                            | `0.3`   |
+| `forecast_noise_sigma`      | Multiplicative noise σ; `noisy` mode only                                                                 | `0.25`  |
+| `test_fraction`             | Share of scenarios held out for the reported KPIs; `0` trains on everything (KPIs are then in-sample)     | `0.2`   |
+| `split_seed`                | Seed for the held-out split — independent of `seed`, so seed effects can't be confused with split effects | `7`     |
+| `validation_fraction`       | Share of the remaining scenarios reserved for checkpoint selection                                        | `0.15`  |
+| `checkpoint_every`          | Timesteps between checkpoints; `0` = auto (`timesteps // 20`, min 500). Rounded to a whole PPO rollout    | `0`     |
+| `checkpoint_eval_scenarios` | Validation scenarios scored per checkpoint                                                                | `60`    |
+| `early_stopping_patience`   | Checkpoints without improvement before training stops; `0` disables early stopping                        | `4`     |
+| `checkpoint_min_delta_pct`  | Improvement required (in %) for a checkpoint to count as a new best                                       | `0.0`   |
+
+
+
 
 ## Data Structure
+
+
 
 ### Scenario CSV (primary)
 
 `demand_scenarios/generated_demand_scenarios.csv` — **100,000** scenarios over **36** product/location combinations (5 products × logistics hubs/plants), weeks `18.2026`–`29.2027` (64 weeks).
 
+
 | Col 1   | Col 2    | Col 3           | `18.2026` | `19.2026` | …   |
 | ------- | -------- | --------------- | --------- | --------- | --- |
 | Product | Location | Scenario_Number | 120       | 180       | …   |
+
 
 - Header names of the first three columns are flexible (e.g. `Product` or `Product_Name`).
 - Week columns use `KW.YYYY` (e.g. `18.2026`).
 - Each row is one independent demand scenario. Scenarios for the same product/location are split into train / validation / test before training (UI can restrict to a subset first).
 - Lead time and initial inventory are **not** in the CSV — supply them via the UI or `--lead-time` / `--initial-inventory`.
+
+
 
 ### Legacy Excel (optional)
 
@@ -177,32 +196,40 @@ For backwards compatibility the original Excel format is still supported. It req
 
 After each run, artifacts are written to a directory under `runs/`:
 
-| Naming | Used by |
-| ------ | ------- |
-| `runs/<YYYY-MM-DD_HHMMSS>_<product-slug>/` | Streamlit UI, `inventory_ppo.py`, `FittingTest.py` |
+
+| Naming                                                             | Used by                                                            |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| `runs/<YYYY-MM-DD_HHMMSS>_<product-slug>/`                         | Streamlit UI, `inventory_ppo.py`, `FittingTest.py`                 |
 | `runs/<YYYY-MM-DD_HHMMSS>_<product-slug>__<location-slug>__seedN/` | `diagnostics/sweep_all_combos.py` (unique name per concurrent job) |
 
-| File              | Contents                                                                                  |
-| ----------------- | ----------------------------------------------------------------------------------------- |
+
+
+| File              | Contents                                                                                                                                            |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `config.json`     | Run parameters, timing, summary KPIs, and a `split` block (`n_train`, `n_validation`, `n_test`, `test_fraction`, `split_seed`, `kpis_are_held_out`) |
-| `model.zip`       | Trained PPO model (Stable-Baselines3 format) — the best checkpoint restored, not the last-step policy |
-| `checkpoints.csv` | Validation cost curve: `timesteps`, `val_cost`, `is_best`                                  |
-| `results.png`     | Static multi-panel dashboard (matplotlib)                                                  |
-| `results.xlsx`    | Summary, Policy Comparison, Inventory Plan, Future Projection, baselines                   |
-| `records.json`    | Serialized weekly records for UI reload and run comparison                                 |
+| `model.zip`       | Trained PPO model (Stable-Baselines3 format) — the best checkpoint restored, not the last-step policy                                               |
+| `checkpoints.csv` | Validation cost curve: `timesteps`, `val_cost`, `is_best`                                                                                           |
+| `results.png`     | Static multi-panel dashboard (matplotlib)                                                                                                           |
+| `results.xlsx`    | Summary, Policy Comparison, Inventory Plan, Future Projection, baselines                                                                            |
+| `records.json`    | Serialized weekly records for UI reload and run comparison                                                                                          |
+
+
+
 
 ### Excel Sheet Details
 
 **Summary**
 
-| Metric                | Description                                                                       |
-| --------------------- | --------------------------------------------------------------------------------- |
-| Total Cost (€)        | Sum of all costs over the projection period                                       |
-| Service Level (%)     | `(1 − unmet demand / total demand) × 100`                                         |
-| Total Ordered (units) | Cumulative units ordered                                                          |
-| Avg Inventory (units) | Mean end-of-week inventory                                                        |
-| Forecast Weeks        | Number of weeks in the projection                                                 |
+
+| Metric                | Description                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------- |
+| Total Cost (€)        | Sum of all costs over the projection period                                                       |
+| Service Level (%)     | `(1 − unmet demand / total demand) × 100`                                                         |
+| Total Ordered (units) | Cumulative units ordered                                                                          |
+| Avg Inventory (units) | Mean end-of-week inventory                                                                        |
+| Forecast Weeks        | Number of weeks in the projection                                                                 |
 | KPI Scope             | `Held-out (<n> test scenarios, never trained on)` or `In-sample (measured on training scenarios)` |
+
 
 **Policy Comparison** — one row per policy (PPO + baselines) with the same KPI columns. Non-deployable references are suffixed `[theoretical]`.
 
@@ -227,7 +254,11 @@ Training can additionally apply an **order-smoothing penalty** (default `50.0`, 
 > **Unit convention:** all quantities are integers where **1 unit = 1,000 KG**
 > (e.g. a demand of 70 means 70,000 KG).
 
+
+
 ## Validation Results
+
+
 
 ### Information available to each policy
 
@@ -235,14 +266,16 @@ Several benchmark policies read the *realized* demand series as their "forecast"
 not deployable — they are bounds, not competitors. The best realizable reference is
 **Base Stock (99.9 % SL)**.
 
-| Policy | Lookahead | Forecast source |
-|---|---|---|
-| PPO Agent — `forecast_mode='ewma'` (default) | none | causal EWMA (α = 0.3) over demand observed so far, seeded from a training-side prior |
-| EWMA Order-up-to | none | causal EWMA of past demand |
-| Base Stock (all SL variants) | none | fixed order-up-to level `S` |
-| PPO Agent — `forecast_mode='perfect'` / `'noisy'` | `n_forecast_weeks` (default 4) | realized demand — lookahead ablation, never a reported KPI |
-| Forecast Order-up-to (perfect foresight) `[theoretical]` | `lead_time + 1` (default 3) | realized demand (`BS_THEORETICAL`) |
-| Perfect-Foresight Oracle `[theoretical]` | full horizon | realized demand (`BS_THEORETICAL`) |
+
+| Policy                                                   | Lookahead                      | Forecast source                                                                      |
+| -------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------ |
+| PPO Agent — `forecast_mode='ewma'` (default)             | none                           | causal EWMA (α = 0.3) over demand observed so far, seeded from a training-side prior |
+| EWMA Order-up-to                                         | none                           | causal EWMA of past demand                                                           |
+| Base Stock (all SL variants)                             | none                           | fixed order-up-to level `S`                                                          |
+| PPO Agent — `forecast_mode='perfect'` / `'noisy'`        | `n_forecast_weeks` (default 4) | realized demand — lookahead ablation, never a reported KPI                           |
+| Forecast Order-up-to (perfect foresight) `[theoretical]` | `lead_time + 1` (default 3)    | realized demand (`BS_THEORETICAL`)                                                   |
+| Perfect-Foresight Oracle `[theoretical]`                 | full horizon                   | realized demand (`BS_THEORETICAL`)                                                   |
+
 
 Under the default `ewma` mode the agent has no lookahead whatsoever: this week's demand is
 folded into the forecaster only *after* this week's order was placed, and the forecast is a
@@ -257,15 +290,17 @@ process, with a realistic error model, remains open work.
 5 seeds × 5,000,000 timestep budget, all defaults (`fitting_tests/2026-08-05_074613`),
 80/20 train/test split with checkpoint selection; 555 scenarios per side:
 
-| | Value |
-|---|---:|
-| Median held-out cost | **197,557.81 €** |
-| Base Stock 99.9 % SL (best realizable baseline) | 206,309.12 € |
-| Difference | **−4.24 %** |
-| Seeds beating the baseline | 5 of 5 |
-| Between-seed spread | 5.81 % |
-| Verdict | `HEALTHY FIT` |
-| Total runtime | 2,047.4 s |
+
+|                                                 | Value            |
+| ----------------------------------------------- | ---------------- |
+| Median held-out cost                            | **197,557.81 €** |
+| Base Stock 99.9 % SL (best realizable baseline) | 206,309.12 €     |
+| Difference                                      | **−4.24 %**      |
+| Seeds beating the baseline                      | 5 of 5           |
+| Between-seed spread                             | 5.81 %           |
+| Verdict                                         | `HEALTHY FIT`    |
+| Total runtime                                   | 2,047.4 s        |
+
 
 All five seeds stopped early, keeping checkpoints at 499,712 / 749,568 / 1,249,280 /
 1,249,280 / 1,748,992 of the 5M steps. Held-out cost stops improving well before the budget
@@ -282,11 +317,13 @@ The train/test gap is **−0.42 %** (median over 5 seeds) — the agent is, if a
 marginally *cheaper* on scenarios it never trained on. A gap on its own decides nothing, so
 the criterion requires three conditions simultaneously:
 
-| Condition | Threshold | Measured |
-|---|---|---|
-| Consistent across seeds | mean gap > 2 × between-seed SE | fails |
-| Above the null model | gap > null-model gap + 1.0 pp | fails (null model −0.21 %) |
-| Economically material | gap > 2.0 % | fails |
+
+| Condition               | Threshold                      | Measured                   |
+| ----------------------- | ------------------------------ | -------------------------- |
+| Consistent across seeds | mean gap > 2 × between-seed SE | fails                      |
+| Above the null model    | gap > null-model gap + 1.0 pp  | fails (null model −0.21 %) |
+| Economically material   | gap > 2.0 %                    | fails                      |
+
 
 The null model is a fixed base-stock policy (`S=129`) scored on the same two subsets. It has
 no parameters to fit and so cannot overfit; whatever gap it shows is what the split produces
@@ -310,7 +347,7 @@ leakage within each scenario*: the observed forecast was the realized demand ser
 agent knew the next weeks exactly before ordering. A train/test split is blind to that by
 construction — the leak is present on both sides, and both sides look equally good. Only an
 audit of what the observation contains at the moment of the decision can find it. That audit
-is [`tests/test_forecast_causality.py`](tests/test_forecast_causality.py): it rolls two demand
+is `[tests/test_forecast_causality.py](tests/test_forecast_causality.py)`: it rolls two demand
 series that agree up to week *k* and diverge afterwards, asserts the week-*k* observation is
 identical under `ewma`, and runs the same comparison under `forecast_mode='perfect'` as a
 leak-positive control that must fail.
@@ -326,11 +363,13 @@ The **stress holdout** supplies the distribution shift the split lacks: determin
 transforms of the held-out sample. The base-stock reference keeps its training-calibrated `S`,
 so agent and reference meet each shift equally uncalibrated.
 
-| Variant | Agent (median) | vs. unstressed | Base-stock ref | Agent / ref |
-|---|---:|---:|---:|---:|
-| Demand +30 % | 377,322 € | +91.0 % | 401,132 € | **0.94** |
-| Demand −30 % | 151,479 € | −23.3 % | 150,455 € | 1.01 |
-| Volatility +50 % | 274,260 € | +38.8 % | 254,239 € | **1.08** |
+
+| Variant          | Agent (median) | vs. unstressed | Base-stock ref | Agent / ref |
+| ---------------- | -------------- | -------------- | -------------- | ----------- |
+| Demand +30 %     | 377,322 €      | +91.0 %        | 401,132 €      | **0.94**    |
+| Demand −30 %     | 151,479 €      | −23.3 %        | 150,455 €      | 1.01        |
+| Volatility +50 % | 274,260 €      | +38.8 %        | 254,239 €      | **1.08**    |
+
 
 The agent handles level shifts at least as well as the fixed policy — 6 % better under a demand
 surge, level under a slump. Higher volatility is where it loses: 8 % worse than a base-stock
@@ -344,28 +383,34 @@ unchanged — this is a robustness probe, not an out-of-distribution proof.
 
 ## Project Layout
 
-| Path | Role |
-|------|------|
-| `inventory_ppo.py` | Environment, PPO pipeline, baselines, export, CLI |
-| `FittingTest.py` | Multi-seed fit diagnosis: overfitting criterion, null model, stress holdout |
-| `setup_and_run.sh` | One-shot: create `.venv`, install deps, run `FittingTest.py` defaults |
-| `ui/` | Streamlit app, Plotly dashboard, TUM chart theme |
-| `tune.py` | Hyperparameter search |
-| `tests/` | Regression tests (`pytest tests/`) |
-| `demand_scenarios/` | Generated demand scenario CSV |
-| `runs/` | Per-run artifacts |
-| `fitting_tests/` | `FittingTest.py` output: `summary.json`, `per_seed.csv`, `learning_curve.csv` |
-| `archive/leaked-runs/` | Pre-fix runs kept for provenance only — not comparable with current results |
-| `diagnostics/` | Validation / ablation scripts |
-| `diagnostics/sweep_all_combos.py` | Parallel train over all (or selected) product/location × seed combos |
-| `fix_plan_leakage_overfitting.md` | Design record for the leakage / overtraining / criterion fixes |
-| `markdown_notes/` | Technical documentation |
-| `LICENSE` | MIT license text |
+
+| Path                              | Role                                                                          |
+| --------------------------------- | ----------------------------------------------------------------------------- |
+| `inventory_ppo.py`                | Environment, PPO pipeline, baselines, export, CLI                             |
+| `FittingTest.py`                  | Multi-seed fit diagnosis: overfitting criterion, null model, stress holdout   |
+| `setup_and_run.sh`                | One-shot: create `.venv`, install deps, run `FittingTest.py` defaults         |
+| `ui/`                             | Streamlit app, Plotly dashboard, TUM chart theme                              |
+| `tune.py`                         | Hyperparameter search                                                         |
+| `tests/`                          | Regression tests (`pytest tests/`)                                            |
+| `demand_scenarios/`               | Generated demand scenario CSV                                                 |
+| `runs/`                           | Per-run artifacts                                                             |
+| `fitting_tests/`                  | `FittingTest.py` output: `summary.json`, `per_seed.csv`, `learning_curve.csv` |
+| `archive/leaked-runs/`            | Pre-fix runs kept for provenance only — not comparable with current results   |
+| `diagnostics/`                    | Validation / ablation scripts                                                 |
+| `diagnostics/sweep_all_combos.py` | Parallel train over all (or selected) product/location × seed combos          |
+| `fix_plan_leakage_overfitting.md` | Design record for the leakage / overtraining / criterion fixes                |
+| `markdown_notes/`                 | Technical documentation                                                       |
+| `LICENSE`                         | MIT license text                                                              |
+
+
+
 
 ## Further Documentation
 
-- [`markdown_notes/ALGORITHM.md`](markdown_notes/ALGORITHM.md) — MDP formulation, environment dynamics, PPO, training pipeline, evaluation, benchmark policies, KPIs, design decisions, limitations
-- [`markdown_notes/tune.md`](markdown_notes/tune.md) — hyperparameter search via `tune.py`
+- `[markdown_notes/ALGORITHM.md](markdown_notes/ALGORITHM.md)` — MDP formulation, environment dynamics, PPO, training pipeline, evaluation, benchmark policies, KPIs, design decisions, limitations
+- `[markdown_notes/tune.md](markdown_notes/tune.md)` — hyperparameter search via `tune.py`
+
+
 
 ## License
 
