@@ -1,6 +1,34 @@
-# Inventory Optimization with Reinforcement Learning (PPO)
+<p align="center">
+  <img src="ui/assets/readme_banner.png" alt="PwC × TUM — Inventory Optimization with Reinforcement Learning (PPO)" width="100%">
+</p>
+
+<p align="center">
+  <img src="ui/assets/tum_logo_blue.png" alt="TUM" height="40">
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <b>PwC × Technical University of Munich</b>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  Project Study
+</p>
+
+<p align="center">
+  <a href="#installation"><img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python"></a>
+  <a href="#usage"><img src="https://img.shields.io/badge/RL-PPO-0065BD?style=flat-square" alt="PPO"></a>
+  <a href="#usage"><img src="https://img.shields.io/badge/UI-Streamlit-FF4B4B?style=flat-square&logo=streamlit&logoColor=white" alt="Streamlit"></a>
+  <a href="#validation-results"><img src="https://img.shields.io/badge/Fit-HEALTHY-1E7B34?style=flat-square" alt="Healthy fit"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-005293?style=flat-square" alt="MIT"></a>
+</p>
+
+---
 
 This project implements a **Single-Echelon Inventory Optimization** system using Proximal Policy Optimization (PPO). It trains a Reinforcement Learning agent to make optimal ordering decisions based on generated demand scenarios and lead times, with the goal of minimizing total costs (Holding, Ordering, and Lost Sales).
+
+| | |
+|:--|:--|
+| **Goal** | Minimize holding + ordering + lost-sales cost |
+| **Algo** | PPO (`stable-baselines3`) in a custom Gymnasium env |
+| **Data** | 100k demand scenarios · 36 product/location combos |
+| **Eval** | Held-out KPIs · checkpoint selection · baseline bake-off |
+| **UI** | `streamlit run ui/app.py` |
 
 ## Features
 
@@ -19,29 +47,26 @@ This project implements a **Single-Echelon Inventory Optimization** system using
 - **Combo sweep**: `diagnostics/sweep_all_combos.py` trains every product/location pair (optionally restricted) across seeds in parallel.
 - **Regression tests**: 34 tests in `tests/` covering forecast causality (with a leak-positive control), checkpoint selection, split/criterion invariants, and stress transforms.
 
-
-
 ## Installation
 
 1. **Clone the repository**:
-  ```bash
+   ```bash
    git clone <repository-url>
    cd PwC-x-TUM-RL-Agent
-  ```
+   ```
+
 2. **Create a virtual environment** (recommended) and install dependencies:
-  ```bash
+   ```bash
    python -m venv .venv
    source .venv/bin/activate   # Windows: .venv\Scripts\activate
    pip install -r requirements.txt
-  ```
+   ```
+
    `stable-baselines3` pulls in **PyTorch** as a dependency (first install can take several minutes). `pytest` is listed in `requirements.txt` for the regression suite.
+
 3. **One-shot setup + full fit diagnosis** (optional): from the repo root, `./setup_and_run.sh` creates `.venv` if missing, installs requirements, checks that the demand CSV is present, and runs `FittingTest.py` with its default 5 seeds × 5M-step budget.
 
-
-
 ## Usage
-
-
 
 ### Streamlit UI (recommended)
 
@@ -390,6 +415,7 @@ unchanged — this is a robustness probe, not an out-of-distribution proof.
 | `FittingTest.py`                  | Multi-seed fit diagnosis: overfitting criterion, null model, stress holdout   |
 | `setup_and_run.sh`                | One-shot: create `.venv`, install deps, run `FittingTest.py` defaults         |
 | `ui/`                             | Streamlit app, Plotly dashboard, TUM chart theme                              |
+| `ui/assets/`                      | TUM logo assets and README banner                                             |
 | `tune.py`                         | Hyperparameter search                                                         |
 | `tests/`                          | Regression tests (`pytest tests/`)                                            |
 | `demand_scenarios/`               | Generated demand scenario CSV                                                 |
