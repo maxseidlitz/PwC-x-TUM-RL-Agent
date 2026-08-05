@@ -15,6 +15,7 @@ Sections:
 # 1. Imports & Theme Setup
 # =============================================================================
 import argparse
+import copy
 import json
 import math
 import multiprocessing as mp
@@ -51,7 +52,7 @@ BS_VARIANT_LABELS = {
     'sl_95': 'Base Stock (95% SL)',
     'sl_newsvendor': 'Base Stock (Cost-Optimal SL)',
     'sl_999': 'Base Stock (99.9% SL)',
-    'forecast_order_up_to': 'Forecast Order-up-to',
+    'forecast_order_up_to': 'Forecast Order-up-to (perfect foresight)',
     'ewma_order_up_to': 'EWMA Order-up-to',
     'oracle': 'Perfect-Foresight Oracle',
     # Legacy display labels — kept only so pre-existing runs/*/records.json (saved
@@ -60,7 +61,26 @@ BS_VARIANT_LABELS = {
     'middle': 'Middle (legacy)',
     'aggressive': 'Aggressive (legacy)',
 }
-BS_THEORETICAL = {'oracle'}  # keys that are not realizable policies (upper-bound references only)
+# Keys that are not realizable policies (upper-bound references only).
+# `forecast_order_up_to` is in here because it orders against the *realized* future demand
+# (see compute_base_stock_baselines: forecast_arr = demand_arr), i.e. a perfect forecast.
+# It was previously flagged realizable, which made it the reference the fitting test judged
+# under/overfitting against — an unbeatable bar that no deployable policy could meet.
+BS_THEORETICAL = {'oracle', 'forecast_order_up_to'}
+
+# How SingleEchelonEnv derives the forecast the agent observes from a demand series.
+#   'ewma'    — causal EWMA over demand already observed in this episode. Uses no future
+#               information; the default for scenario-driven (CSV) training.
+#   'given'   — use the forecast series the caller passed in verbatim. For the legacy Excel
+#               path, which has a genuine Forecast sheet, and for forward projection, where
+#               the forecast is all that exists because demand hasn't been realized yet.
+#   'perfect' — forecast = realized demand. Zero forecast error, i.e. perfect foresight.
+#   'noisy'   — realized demand corrupted by multiplicative noise. Still built from the
+#               future, so it is a *degraded oracle*, not a realistic forecaster.
+# 'perfect' and 'noisy' both hand the agent information no deployed system has; they are
+# ablations for quantifying the value of forecast quality, never a basis for reported KPIs.
+FORECAST_MODES = ('ewma', 'given', 'perfect', 'noisy')
+FORECAST_MODES_WITH_LOOKAHEAD = {'perfect', 'noisy'}
 
 
 def _load_chart_theme():
@@ -108,7 +128,7 @@ class TrainingConfig:
     holding_cost: float = 13
     ordering_cost: float = 60
     lost_sales_cost: float = 2500
-    max_order_qty: int = 0  # 0 = auto-detect from data (3× peak demand)
+    max_order_qty: int = 0  # 0 = auto-detect from data (4× peak demand)
     n_forecast_weeks: int = 4
     # Penalizes (order_t - order_t-1)^2 / max_order_qty in the training reward to
     # curb sawtooth / cyclical ordering. Does not affect the real economic cost
@@ -122,6 +142,28 @@ class TrainingConfig:
     # normalization) on Ice Cream Strawberry/Lissabon — see runs/2026-07-25_123126_*
     # and the fix at runs/2026-07-25_225656_* (the collapse this replaced).
     order_smoothing_penalty: float = 50.0
+    # How the observable forecast is derived from demand (see FORECAST_MODES).
+    # 'ewma' is the honest default: causal, no future information. 'perfect' reproduces the
+    # pre-fix behaviour (forecast = realized demand) and exists only so the value of forecast
+    # quality can be measured as an ablation — results from it are not deployment-realistic.
+    forecast_mode: str = 'ewma'
+    forecast_ewma_alpha: float = 0.3
+    forecast_noise_sigma: float = 0.25   # only used by forecast_mode='noisy'
+    # --- checkpoint selection / early stopping (see BestCostCallback) -------------------
+    # Cost on this problem rises steadily once training runs long, so the policy at the last
+    # timestep is not the policy worth keeping. These control how often a candidate is
+    # measured and when a stalled run is cut short.
+    # Held-out scenarios for reporting. Set to 0.0 for a deployment run that should train on
+    # everything — reported KPIs are then in-sample and the run says so.
+    test_fraction: float = 0.2
+    # Independent of `seed` on purpose: the held-out set must stay identical across training
+    # seeds, otherwise seed effects and split effects get confounded.
+    split_seed: int = 7
+    checkpoint_every: int = 0            # 0 = auto (timesteps // 20, floored at 500)
+    checkpoint_eval_scenarios: int = 60  # validation scenarios measured per checkpoint
+    validation_fraction: float = 0.15    # share of training scenarios reserved for selection
+    early_stopping_patience: int = 4     # checkpoints without improvement before stopping; 0 = off
+    checkpoint_min_delta_pct: float = 0.0  # improvement must beat the best by this much (%)
     gamma: float = 0.99
     gae_lambda: float = 0.95
     clip_range: float = 0.2
@@ -157,6 +199,20 @@ class RunResult:
     base_stock_results: list = field(default_factory=list)
     model: object = field(repr=False, default=None)
     per_scenario_records: dict = field(default_factory=dict)
+    # Checkpoint selection (BestCostCallback): the validation cost curve, which checkpoint
+    # was kept, and whether training was cut short. Makes it visible in the run record that
+    # the exported policy is not the one training ended on.
+    checkpoints: list = field(default_factory=list)   # [(timesteps, val_cost), ...]
+    best_timesteps: int = 0
+    best_val_cost: float = float('nan')
+    stopped_early: bool = False
+    # Train/test split (Fix 4). `records`, `total_cost` and the KPI fields above are the
+    # *held-out* numbers whenever `split['n_test']` is nonzero; the training-side projection
+    # is kept alongside so the in-sample/held-out difference stays inspectable.
+    train_records: list = field(default_factory=list)
+    train_kpis: dict = field(default_factory=dict)
+    train_total_cost: float = float('nan')
+    split: dict = field(default_factory=dict)
 
 
 def config_from_dict(config_dict, file_path=None):
@@ -178,6 +234,20 @@ def config_from_dict(config_dict, file_path=None):
         max_order_qty=int(config_dict.get('max_order_qty', 0)),
         n_forecast_weeks=int(config_dict.get('n_forecast_weeks', 4)),
         order_smoothing_penalty=float(config_dict.get('order_smoothing_penalty', 50.0)),
+        # Runs saved before forecast_mode existed were trained with forecast = realized
+        # demand. They are deliberately *not* defaulted to 'perfect' here: re-running an old
+        # config should produce a leak-free agent, not silently resurrect the leak. Their
+        # stored KPIs stay as they are; only retraining picks up the fixed behaviour.
+        forecast_mode=str(config_dict.get('forecast_mode', 'ewma')),
+        forecast_ewma_alpha=float(config_dict.get('forecast_ewma_alpha', 0.3)),
+        forecast_noise_sigma=float(config_dict.get('forecast_noise_sigma', 0.25)),
+        test_fraction=float(config_dict.get('test_fraction', 0.2)),
+        split_seed=int(config_dict.get('split_seed', 7)),
+        checkpoint_every=int(config_dict.get('checkpoint_every', 0)),
+        checkpoint_eval_scenarios=int(config_dict.get('checkpoint_eval_scenarios', 60)),
+        validation_fraction=float(config_dict.get('validation_fraction', 0.15)),
+        early_stopping_patience=int(config_dict.get('early_stopping_patience', 4)),
+        checkpoint_min_delta_pct=float(config_dict.get('checkpoint_min_delta_pct', 0.0)),
         gamma=float(config_dict.get('gamma', 0.99)),
         gae_lambda=float(config_dict.get('gae_lambda', 0.95)),
         clip_range=float(config_dict.get('clip_range', 0.2)),
@@ -220,12 +290,27 @@ class SingleEchelonEnv(gym.Env):
     one per generated scenario) to have the env randomly pick a different scenario on each
     ``reset()``.  When ``demand_scenarios`` is provided, ``demand_data`` / ``forecast_data``
     are ignored for training but the episode length is derived from the shortest scenario.
+
+    The forecast the agent observes is produced by ``forecast_mode`` (see FORECAST_MODES),
+    not by whatever array a caller happens to pass as ``forecast_data``. Under the default
+    ``'ewma'`` it is a causal estimate from demand observed so far, so nothing about the
+    future reaches the observation. Earlier revisions assigned the realized demand series to
+    both ``demand_data`` and ``forecast_data`` in multi-scenario mode, which let the agent
+    read the exact demand of the current and next weeks before ordering.
     """
     def __init__(self, demand_data, forecast_data, lead_time, initial_inventory,
                  holding_cost=13, ordering_cost=60, lost_sales_cost=2500,
                  max_order_qty=500, n_forecast_weeks=4, order_smoothing_penalty=50.0,
-                 demand_scenarios=None):
+                 demand_scenarios=None, forecast_mode='ewma', forecast_ewma_alpha=0.3,
+                 forecast_noise_sigma=0.25, forecast_noise_seed=0, forecast_prior=None):
         super(SingleEchelonEnv, self).__init__()
+
+        if forecast_mode not in FORECAST_MODES:
+            raise ValueError(f'forecast_mode must be one of {FORECAST_MODES}, got {forecast_mode!r}')
+        self.forecast_mode = forecast_mode
+        self.forecast_ewma_alpha = float(forecast_ewma_alpha)
+        self.forecast_noise_sigma = float(forecast_noise_sigma)
+        self._forecast_rng = np.random.default_rng(forecast_noise_seed)
 
         # Multi-scenario training: list of demand arrays to randomly sample from on reset.
         self._demand_scenarios = demand_scenarios  # list[np.ndarray] or None
@@ -264,26 +349,68 @@ class SingleEchelonEnv(gym.Env):
         else:
             self.max_steps = len(demand_data) - n_forecast_weeks
 
+        # Seed level for the causal EWMA forecaster. It stands in for "what a planner knew
+        # about this SKU before the episode started", so it must come from data available
+        # ahead of time — the pooled training scenarios — never from the episode's own
+        # future. Callers evaluating on held-out scenarios should pass the *training*
+        # prior explicitly so no held-out statistic reaches the observation.
+        if forecast_prior is not None:
+            self.forecast_prior = float(forecast_prior)
+        elif demand_scenarios is not None:
+            self.forecast_prior = float(np.mean(np.concatenate(
+                [np.asarray(s, dtype=float) for s in demand_scenarios])))
+        else:
+            arr = np.asarray(demand_data, dtype=float)
+            self.forecast_prior = float(arr.mean()) if arr.size else 0.0
+
+        self._ewma_level = self.forecast_prior
+
+    def set_demand_series(self, demand):
+        """Point the env at a demand series and derive the observable forecast from it.
+
+        The single place where forecast_data is produced, so no caller can reintroduce the
+        perfect-foresight leak by assigning demand to both fields (which is what the
+        multi-scenario reset used to do).
+        """
+        demand = np.asarray(demand, dtype=float)
+        self.demand_data = demand
+        if self.forecast_mode == 'perfect':
+            self.forecast_data = demand
+        elif self.forecast_mode == 'noisy':
+            noise = self._forecast_rng.normal(1.0, self.forecast_noise_sigma, size=len(demand))
+            self.forecast_data = np.maximum(demand * noise, 0.0)
+        # 'ewma' builds its forecast from the running level in _get_obs, and 'given' keeps
+        # whatever the caller supplied — neither touches forecast_data here.
+
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         self.current_step = 0
         self.inventory = self.initial_inventory
         self.pipeline = [0] * self.lead_time
         self.prev_order_qty = 0
+        # Forecaster state starts from the pre-episode prior, so week 0 is forecast from
+        # what was known beforehand rather than from anything the episode reveals.
+        self._ewma_level = self.forecast_prior
         # In multi-scenario mode: draw a random scenario for this episode.
         # Uses the env's own seeded generator (set by super().reset(seed=...)) rather
         # than the global np.random, so the scenario sequence is reproducible from the
         # run's seed alone and independent of unrelated global RNG use.
         if self._demand_scenarios is not None:
             idx = int(self.np_random.integers(0, len(self._demand_scenarios)))
-            self.demand_data = self._demand_scenarios[idx]
-            self.forecast_data = self._demand_scenarios[idx]
+            self.set_demand_series(self._demand_scenarios[idx])
         return self._get_obs(), {}
 
     def _get_obs(self):
-        forecasts = self.forecast_data[self.current_step : self.current_step + self.n_forecast_weeks]
-        if len(forecasts) < self.n_forecast_weeks:
-            forecasts = np.pad(forecasts, (0, self.n_forecast_weeks - len(forecasts)), 'edge')
+        if self.forecast_mode == 'ewma':
+            # A flat EWMA forecast: the level estimated from demand observed *so far* is the
+            # best available estimate for every future week, so all horizon slots carry the
+            # same value. They are kept as separate observation slots only so the vector
+            # shape stays constant across modes.
+            forecasts = np.full(self.n_forecast_weeks, self._ewma_level, dtype=float)
+        else:
+            forecasts = self.forecast_data[self.current_step : self.current_step + self.n_forecast_weeks]
+            if len(forecasts) < self.n_forecast_weeks:
+                forecasts = np.pad(forecasts, (0, self.n_forecast_weeks - len(forecasts)), 'edge')
         obs = np.concatenate([
             [float(self.inventory)],
             [float(x) for x in self.pipeline],
@@ -304,6 +431,12 @@ class SingleEchelonEnv(gym.Env):
 
         # 2. Observe actual demand for the current week
         actual_demand = self.demand_data[self.current_step]
+
+        # Fold this week's realization into the forecaster. Done here, after the action for
+        # this week was already chosen from the previous observation, so demand[t] can only
+        # influence the forecast the agent sees from week t+1 onward.
+        self._ewma_level = (self.forecast_ewma_alpha * float(actual_demand)
+                            + (1.0 - self.forecast_ewma_alpha) * self._ewma_level)
 
         # 3. Satisfy demand (Lost Sales Model: no backlogging)
         if self.inventory >= actual_demand:
@@ -519,7 +652,7 @@ def list_scenarios(file_path):
 
 
 def suggest_max_order_qty(demand_data: np.ndarray) -> int:
-    """Return a sensible order cap: 3× peak weekly demand, minimum 10."""
+    """Return a sensible order cap: 4× peak weekly demand, minimum 10."""
     return max(1, int(np.max(demand_data)) * 4)
 
 
@@ -809,8 +942,11 @@ def compute_base_stock_baselines(config, demand_data, lead_time, initial_invento
     for key, label, target_sl in sl_targets:
         S = _service_level_S(avg_demand, std_demand, lead_time, target_sl)
         specs.append({'key': key, 'label': label, 'S': S, 'theoretical': False, 'kind': 's'})
+    # theoretical=True: this policy is driven by `demand_arr` itself (see the 'forecast'
+    # branch below), so it plans against a perfect forecast and is an upper bound, not a
+    # deployable policy. The realizable forecast-driven counterpart is `ewma_order_up_to`.
     specs.append({'key': 'forecast_order_up_to', 'label': BS_VARIANT_LABELS['forecast_order_up_to'],
-                  'S': None, 'theoretical': False, 'kind': 'forecast'})
+                  'S': None, 'theoretical': True, 'kind': 'forecast'})
     specs.append({'key': 'ewma_order_up_to', 'label': BS_VARIANT_LABELS['ewma_order_up_to'],
                   'S': None, 'theoretical': False, 'kind': 'ewma'})
     specs.append({'key': 'oracle', 'label': BS_VARIANT_LABELS['oracle'],
@@ -826,9 +962,13 @@ def compute_base_stock_baselines(config, demand_data, lead_time, initial_invento
             if spec['kind'] == 's':
                 S = spec['S']
                 order_rule = lambda step, pos, fc, _S=S: max(float(_S) - pos, 0.0)
+                # Static S-policy ignores `fc` entirely; passed only so _simulate_policy can
+                # record a forecast column. No lookahead reaches the order decision.
                 forecast_arr = demand_arr
             elif spec['kind'] == 'forecast':
                 order_rule = lambda step, pos, fc: _order_up_to_rule(step, pos, fc, lead_time + 1)
+                # Realized demand as the forecast => perfect foresight. Deliberate: this spec
+                # is the theoretical forecast-driven bound (theoretical=True above).
                 forecast_arr = demand_arr
             elif spec['kind'] == 'ewma':
                 order_rule = lambda step, pos, fc: _order_up_to_rule(step, pos, fc, lead_time + 1)
@@ -940,6 +1080,119 @@ class ProgressCallback(BaseCallback):
         return True
 
 
+def evaluate_scenario_costs(model, scenarios, eval_env, deterministic=True):
+    """Real total cost per scenario under a deterministic rollout.
+
+    Costs are read from ``info['reward']`` — the linear economic cost — never the shaped
+    training reward, so anything selecting on these numbers optimizes the same quantity the
+    KPIs and baseline comparisons are expressed in.
+
+    ``eval_env`` must be built with ``demand_scenarios=None``; otherwise its ``reset()``
+    would draw a random scenario and discard the series set here.
+    """
+    costs = []
+    for demand in scenarios:
+        eval_env.set_demand_series(demand)
+        obs, _ = eval_env.reset()
+        total, done = 0.0, False
+        while not done:
+            action, _ = model.predict(obs, deterministic=deterministic)
+            obs, _, terminated, truncated, info = eval_env.step(action)
+            total += -float(info['reward'])
+            done = terminated or truncated
+        costs.append(total)
+    return np.array(costs, dtype=float)
+
+
+def align_checkpoint_interval(every, n_steps):
+    """Round a checkpoint interval to a whole number of PPO rollouts.
+
+    PPO only changes the policy once per rollout of `n_steps`, so evaluating more often than
+    that re-measures a byte-identical policy. Beyond the wasted rollouts, each duplicate
+    reads as "no improvement" and consumes early-stopping patience, so an unaligned interval
+    makes training stop before it has actually stalled.
+    """
+    n_steps = max(int(n_steps), 1)
+    every = max(int(every), n_steps)
+    if every % n_steps:
+        every = round(every / n_steps) * n_steps
+    return int(every)
+
+
+class BestCostCallback(BaseCallback):
+    """Retains the cheapest policy seen during training and stops once it stops improving.
+
+    Without this, ``learn()`` returns whatever policy happens to exist at the last timestep,
+    and on this problem that is reliably a bad one: measured cost rises monotonically after
+    roughly 1M steps on both seen and held-out scenarios (see the learning curves under
+    fitting_tests/), so a 5M-step run ends ~12 % worse than its own optimum around 500k-1M.
+    Selecting the best checkpoint turns the timestep budget into a ceiling rather than a
+    mandate, and `patience` cuts the run short once further training only costs time.
+
+    Selection uses real economic cost on scenarios the agent does not train on, so it is
+    model selection on a validation signal — not on the training objective.
+    """
+
+    def __init__(self, eval_scenarios, eval_env, every, patience=0, min_delta_pct=0.0,
+                 label='val', verbose=0):
+        super().__init__(verbose)
+        self.eval_scenarios = eval_scenarios
+        self.eval_env = eval_env
+        self.every = max(int(every), 1)
+        self.patience = int(patience)          # 0 disables early stopping
+        self.min_delta_pct = float(min_delta_pct)
+        self.label = label
+        self.best_cost = float('inf')
+        self.best_parameters = None
+        self.best_timesteps = 0
+        self.checkpoints = []                  # [(timesteps, cost), ...]
+        self.stopped_early = False
+        self._since_improvement = 0
+
+    def _evaluate(self):
+        return float(evaluate_scenario_costs(self.model, self.eval_scenarios, self.eval_env).mean())
+
+    def _on_step(self) -> bool:
+        if self.num_timesteps % self.every >= self.training_env.num_envs:
+            return True
+
+        cost = self._evaluate()
+        self.checkpoints.append((self.num_timesteps, cost))
+
+        threshold = self.best_cost * (1.0 - self.min_delta_pct / 100.0)
+        if cost < threshold:
+            self.best_cost = cost
+            # deepcopy: get_parameters() hands back live tensors, so without it the stored
+            # "best" would keep mutating as training continues.
+            self.best_parameters = copy.deepcopy(self.model.get_parameters())
+            self.best_timesteps = self.num_timesteps
+            self._since_improvement = 0
+            marker = '  <- best'
+        else:
+            self._since_improvement += 1
+            marker = f'  ({self._since_improvement}/{self.patience} without improvement)' \
+                if self.patience else ''
+
+        if self.verbose:
+            print(f'    [{self.num_timesteps:>9,}] {self.label} cost {cost:>12,.0f}{marker}',
+                  flush=True)
+
+        if self.patience and self._since_improvement >= self.patience:
+            self.stopped_early = True
+            if self.verbose:
+                print(f'    early stop: no improvement for {self.patience} checkpoints; '
+                      f'best {self.best_cost:,.0f} at {self.best_timesteps:,} steps', flush=True)
+            return False       # returning False is what tells SB3 to end learn()
+        return True
+
+    def restore_best(self, model):
+        """Load the best checkpoint back into `model`. No-op if nothing was recorded."""
+        if self.best_parameters is None:
+            return False
+        model.set_parameters(self.best_parameters)
+        return True
+
+
 def _to_python_scalar(v):
     """Convert a single numpy scalar/array to a plain JSON/pandas-friendly Python value."""
     if isinstance(v, np.integer):
@@ -990,12 +1243,18 @@ def run_future_projection(model, final_inventory, final_pipeline, future_forecas
 
     padded = np.append(future_forecast, np.full(n_forecast_weeks, future_forecast[-1]))
 
+    # forecast_mode='given': `padded` is the forward forecast, and demand for these weeks has
+    # not been realized yet, so the forecast is genuinely all the information there is. This
+    # is *not* the perfect-foresight leak that the historical path had — here the simulated
+    # "actual" demand equals the forecast because the forecast is the only demand estimate
+    # available, not because a known realization was copied into the observation.
     env = SingleEchelonEnv(
         demand_data=padded, forecast_data=padded, lead_time=lead_time,
         initial_inventory=int(final_inventory), holding_cost=holding_cost,
         ordering_cost=ordering_cost, lost_sales_cost=lost_sales_cost,
         max_order_qty=max_order_qty, n_forecast_weeks=n_forecast_weeks,
         order_smoothing_penalty=order_smoothing_penalty,
+        forecast_mode='given',
     )
     obs, _ = env.reset()
     env.inventory = int(final_inventory)
@@ -1072,12 +1331,12 @@ def _auto_calibrate_training_params(config, demand_data, lead_time, initial_inve
         effective_max_order_qty = suggested_qty
         if verbose:
             print(f"[auto] max_order_qty set to {effective_max_order_qty} "
-                  f"(3× peak demand {peak_demand})")
+                  f"(4× peak demand {peak_demand})")
     elif effective_max_order_qty > suggested_qty * 5:
         effective_max_order_qty = suggested_qty
         if verbose:
             print(f"[auto] max_order_qty {config.max_order_qty} >> "
-                  f"suggested {suggested_qty} (3× peak demand {peak_demand}); "
+                  f"suggested {suggested_qty} (4× peak demand {peak_demand}); "
                   f"using {effective_max_order_qty}")
     elif effective_max_order_qty < peak_demand:
         effective_max_order_qty = suggested_qty
@@ -1180,12 +1439,50 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
         lead_time = config.lead_time
         initial_inventory = config.initial_inventory
         demand_arrays = [s['demand'] for s in csv_scenarios]
-        # Representative demand for KPI/baseline computations (mean across scenarios)
-        demand_data = np.array([np.mean(demand_arrays, axis=0)], dtype=float).flatten().astype(int)
         if verbose:
             print(f"[csv] Loaded {len(csv_scenarios)} scenarios, "
                   f"{len(week_labels)} weeks each, lead_time={lead_time}, "
                   f"initial_inventory={initial_inventory}")
+
+        # ------------------------------------------------------------------
+        # Three-way split. Until this landed, the pipeline trained on every scenario and
+        # then reported KPIs on those same scenarios, so every number in runs/, the UI and
+        # the Excel export was in-sample.
+        #   test  — never seen during training or model selection; the reported KPIs
+        #   val   — model selection only (which checkpoint to keep)
+        #   train — gradient updates
+        # split_seed is deliberately independent of `seed`, so the held-out set is identical
+        # across training seeds and seed effects cannot be confused with split effects.
+        # test_fraction=0 disables the split for deployment runs that should use all data.
+        # ------------------------------------------------------------------
+        split_rng = np.random.default_rng(config.split_seed)
+        split_perm = [int(i) for i in split_rng.permutation(len(demand_arrays))]
+        n_test = int(round(config.test_fraction * len(demand_arrays))) if config.test_fraction > 0 else 0
+        n_test = min(n_test, max(len(demand_arrays) - 1, 0))
+        test_idx, trainval_idx = split_perm[:n_test], split_perm[n_test:]
+
+        val_rng = np.random.default_rng(config.seed)
+        val_perm = [int(i) for i in val_rng.permutation(len(trainval_idx))]
+        n_val = int(round(config.validation_fraction * len(trainval_idx)))
+        n_val = min(max(n_val, 1), max(len(trainval_idx) - 1, 1)) if len(trainval_idx) > 1 else 0
+        val_idx = [trainval_idx[i] for i in val_perm[:n_val]]
+        train_idx = [trainval_idx[i] for i in val_perm[n_val:]]
+
+        train_arrays = [np.asarray(demand_arrays[i], dtype=float) for i in train_idx]
+        val_arrays = [np.asarray(demand_arrays[i], dtype=float) for i in val_idx]
+        test_arrays = [np.asarray(demand_arrays[i], dtype=float) for i in test_idx]
+
+        # Auto-calibration (max_order_qty, cold-start inventory) reads this series. Deriving
+        # it from the training side only keeps held-out demand from shaping hyperparameters,
+        # which would be a quieter form of the same leak the split exists to remove.
+        calib_arrays = [demand_arrays[i] for i in trainval_idx] or demand_arrays
+        demand_data = np.array([np.mean(calib_arrays, axis=0)], dtype=float).flatten().astype(int)
+        if verbose:
+            print(f"[split] {len(train_arrays)} train / {len(val_arrays)} validation / "
+                  f"{len(test_arrays)} test scenarios "
+                  f"(test_fraction={config.test_fraction}, split_seed={config.split_seed})")
+            if not test_arrays:
+                print("[split] test_fraction=0 — reported KPIs will be in-sample")
     else:
         # Legacy Excel mode
         all_scenarios = list_scenarios(config.file_path)
@@ -1204,9 +1501,9 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
     # -----------------------------------------------------------------------
     if use_csv:
         env = SingleEchelonEnv(
-            demand_data=demand_arrays[0],
-            forecast_data=demand_arrays[0],
-            demand_scenarios=demand_arrays,
+            demand_data=train_arrays[0],
+            forecast_data=train_arrays[0],
+            demand_scenarios=train_arrays,
             lead_time=lead_time,
             initial_inventory=effective_initial_inventory,
             holding_cost=config.holding_cost,
@@ -1215,6 +1512,9 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
             max_order_qty=effective_max_order_qty,
             n_forecast_weeks=effective_n_forecast_weeks,
             order_smoothing_penalty=config.order_smoothing_penalty,
+            forecast_mode=config.forecast_mode,
+            forecast_ewma_alpha=config.forecast_ewma_alpha,
+            forecast_noise_sigma=config.forecast_noise_sigma,
         )
     else:
         has_historical_forecast = len(forecast_data) > len(future_forecast)
@@ -1222,6 +1522,13 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
         env = SingleEchelonEnv(
             demand_data=demand_data,
             forecast_data=training_forecast,
+            # 'given' when the Excel file carries a real Forecast sheet — that series is an
+            # actual forecast with its own error, so deriving one would discard real data.
+            # Without it, training_forecast falls back to demand itself, which is the same
+            # perfect-foresight leak the CSV path had, so derive causally in that case.
+            forecast_mode='given' if has_historical_forecast else config.forecast_mode,
+            forecast_ewma_alpha=config.forecast_ewma_alpha,
+            forecast_noise_sigma=config.forecast_noise_sigma,
             lead_time=lead_time,
             initial_inventory=effective_initial_inventory,
             holding_cost=config.holding_cost,
@@ -1251,8 +1558,62 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
     if progress_callback:
         callbacks.append(ProgressCallback(config.timesteps, on_progress=progress_callback))
 
+    # -----------------------------------------------------------------------
+    # Checkpoint selection: measure real cost on validation scenarios at intervals, keep the
+    # cheapest policy, and stop once it stalls. The env mirrors the training env but draws no
+    # scenarios of its own (demand_scenarios=None) so evaluate_scenario_costs can drive it.
+    # -----------------------------------------------------------------------
+    if use_csv:
+        checkpoint_scenarios = val_arrays[:config.checkpoint_eval_scenarios]
+        checkpoint_prior = float(np.concatenate(train_arrays).mean())
+    else:
+        # Excel mode has a single demand series, so there is nothing to hold out. Selection
+        # still fixes the "last policy is the worst policy" problem, but it is selection on
+        # training data — weaker, and called out as such.
+        checkpoint_scenarios = [np.asarray(demand_data, dtype=float)]
+        checkpoint_prior = None
+        if verbose:
+            print("[checkpoint] single-series mode: selecting on training data "
+                  "(no scenarios available to hold out)")
+
+    checkpoint_env = SingleEchelonEnv(
+        demand_data=checkpoint_scenarios[0],
+        forecast_data=checkpoint_scenarios[0],
+        demand_scenarios=None,
+        lead_time=lead_time,
+        initial_inventory=effective_initial_inventory,
+        holding_cost=config.holding_cost,
+        ordering_cost=config.ordering_cost,
+        lost_sales_cost=config.lost_sales_cost,
+        max_order_qty=effective_max_order_qty,
+        n_forecast_weeks=effective_n_forecast_weeks,
+        order_smoothing_penalty=config.order_smoothing_penalty,
+        forecast_mode=env.forecast_mode,
+        forecast_ewma_alpha=config.forecast_ewma_alpha,
+        forecast_noise_sigma=config.forecast_noise_sigma,
+        forecast_prior=checkpoint_prior,
+    )
+    if checkpoint_env.max_steps > lead_time:
+        checkpoint_env.max_steps -= lead_time
+
+    requested_every = config.checkpoint_every or max(config.timesteps // 20, 500)
+    checkpoint_every = align_checkpoint_interval(requested_every, effective_n_steps)
+    if verbose and checkpoint_every != requested_every:
+        print(f"[auto] checkpoint interval {requested_every:,} -> {checkpoint_every:,} "
+              f"(aligned to n_steps={effective_n_steps}; a shorter interval would re-measure "
+              f"an unchanged policy and burn early-stopping patience)")
+    best_cb = BestCostCallback(
+        checkpoint_scenarios, checkpoint_env, checkpoint_every,
+        patience=config.early_stopping_patience,
+        min_delta_pct=config.checkpoint_min_delta_pct,
+        label='val', verbose=1 if verbose else 0,
+    )
+    callbacks.append(best_cb)
+
     if verbose:
         print(f"Starting training for {config.timesteps} steps... (seed={config.seed})")
+        print(f"[checkpoint] every {checkpoint_every:,} steps on "
+              f"{len(checkpoint_scenarios)} scenarios, patience={config.early_stopping_patience}")
     # Seed the env before PPO so the first episode's scenario draw is reproducible too;
     # PPO(seed=...) then covers weight init and action sampling.
     env.reset(seed=int(config.seed))
@@ -1271,14 +1632,61 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
         seed=int(config.seed),
     )
     model.learn(total_timesteps=config.timesteps, callback=callbacks or None)
+
+    # Discard the final policy in favour of the cheapest checkpoint. Without this the run
+    # keeps whatever training happened to end on, which on this problem is reliably worse.
+    restored = best_cb.restore_best(model)
     if verbose:
         print("Training complete.")
+        if restored:
+            final_cost = best_cb.checkpoints[-1][1] if best_cb.checkpoints else float('nan')
+            saved_pct = ((final_cost - best_cb.best_cost) / final_cost * 100.0
+                         if final_cost and np.isfinite(final_cost) else float('nan'))
+            print(f"[checkpoint] restored best policy: {best_cb.best_cost:,.0f} EUR at "
+                  f"{best_cb.best_timesteps:,} steps "
+                  f"(last checkpoint {final_cost:,.0f} EUR, {saved_pct:+.1f} %)")
+            if best_cb.stopped_early:
+                print(f"[checkpoint] stopped early after {best_cb.num_timesteps:,} of "
+                      f"{config.timesteps:,} steps")
+        else:
+            print("[checkpoint] no checkpoint recorded — keeping the final policy")
 
     # -----------------------------------------------------------------------
     # Future projection: run each scenario individually, then average
     # -----------------------------------------------------------------------
+    def _project(inputs, tag):
+        """Roll the policy over one scenario set and average into a single record series."""
+        per_scenario, records_list = _project_scenarios(
+            model, inputs, lead_time, effective_n_forecast_weeks, config,
+            effective_initial_inventory, effective_max_order_qty, verbose,
+        )
+        if len(records_list) > 1:
+            averaged = _average_records(records_list)
+            if verbose:
+                print(f"\n[scenarios] Averaged {tag} results across {len(records_list)} scenarios")
+        elif records_list:
+            averaged = records_list[0]
+        else:
+            averaged = []
+        return per_scenario, averaged
+
+    train_records, train_kpis = [], {}
     if use_csv:
-        scenario_inputs = [(sc['id'], sc['demand'], week_labels) for sc in csv_scenarios]
+        # Headline records come from the held-out scenarios; the training set is projected
+        # separately so the in-sample/held-out difference stays visible in the run record
+        # rather than being collapsed into one number.
+        if test_idx:
+            test_inputs = [(csv_scenarios[i]['id'], csv_scenarios[i]['demand'], week_labels)
+                           for i in test_idx]
+            train_inputs = [(csv_scenarios[i]['id'], csv_scenarios[i]['demand'], week_labels)
+                            for i in train_idx]
+        else:
+            test_inputs = [(sc['id'], sc['demand'], week_labels) for sc in csv_scenarios]
+            train_inputs = []
+        per_scenario_records, records = _project(test_inputs, 'held-out')
+        if train_inputs:
+            _, train_records = _project(train_inputs, 'training')
+            train_kpis = compute_kpis(train_records) if train_records else {}
     else:
         scenario_inputs = []
         for sc in active_scenarios:
@@ -1287,31 +1695,35 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
                 config.file_path, config.product, config.location, scenario=sc_key,
             )
             scenario_inputs.append((sc_key or 'default', sc_future_forecast, sc_future_week_labels))
+        per_scenario_records, records = _project(scenario_inputs, 'scenario')
 
-    per_scenario_records, scenario_records_list = _project_scenarios(
-        model, scenario_inputs, lead_time, effective_n_forecast_weeks, config,
-        effective_initial_inventory, effective_max_order_qty, verbose,
-    )
-
-    if len(scenario_records_list) > 1:
-        records = _average_records(scenario_records_list)
-        if verbose:
-            print(f"\n[scenarios] Averaged results across {len(scenario_records_list)} scenarios")
-    elif scenario_records_list:
-        records = scenario_records_list[0]
-    else:
-        records = []
+    split_info = ({'n_train': len(train_arrays), 'n_validation': len(val_arrays),
+                   'n_test': len(test_arrays), 'test_fraction': config.test_fraction,
+                   'split_seed': config.split_seed,
+                   'kpis_are_held_out': bool(test_arrays)} if use_csv else
+                  {'n_train': 0, 'n_validation': 0, 'n_test': 0, 'kpis_are_held_out': False})
 
     total_cost = float(sum(-r['reward'] for r in records))
+    train_total_cost = float(sum(-r['reward'] for r in train_records)) if train_records else float('nan')
+    if verbose and train_records:
+        gap_pct = ((total_cost - train_total_cost) / train_total_cost * 100.0
+                   if train_total_cost else float('nan'))
+        print(f"\n[split] training cost {train_total_cost:,.0f} EUR | "
+              f"held-out cost {total_cost:,.0f} EUR | gap {gap_pct:+.2f} %")
+        print("[split] reported KPIs below are the held-out numbers")
     future_records = []
 
     # -----------------------------------------------------------------------
     # Base-stock baselines
     # -----------------------------------------------------------------------
     if use_csv:
+        # Baselines are scored on the same scenarios as the agent's headline KPIs, so the
+        # comparison is like-for-like. With the split off, both fall back to all scenarios.
+        baseline_scenarios = test_arrays if test_arrays else [
+            np.asarray(d, dtype=float) for d in demand_arrays]
         bs_results = compute_base_stock_baselines(
             config, demand_data, lead_time, effective_initial_inventory,
-            scenario_demands=demand_arrays, week_labels=list(week_labels),
+            scenario_demands=baseline_scenarios, week_labels=list(week_labels),
             max_order_qty=effective_max_order_qty,
         )
     else:
@@ -1358,7 +1770,16 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
         hist_demand=hist_demand_list, hist_week_labels=hist_week_labels_list,
         base_stock_results_data=bs_results,
         per_scenario_records=per_scenario_records,
+        split=split_info,
     )
+
+    # Validation cost curve alongside the run's other artifacts, so a reviewer can see where
+    # the kept policy sat relative to where training ended.
+    if best_cb.checkpoints:
+        with open(Path(run_dir) / 'checkpoints.csv', 'w', encoding='utf-8') as f:
+            f.write('timesteps,val_cost,is_best\n')
+            for ts, cost in best_cb.checkpoints:
+                f.write(f'{ts},{cost:.2f},{1 if ts == best_cb.best_timesteps else 0}\n')
 
     kpis = compute_kpis(records)
     return RunResult(
@@ -1381,6 +1802,14 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
         base_stock_results=bs_results,
         model=model,
         per_scenario_records=per_scenario_records,
+        checkpoints=list(best_cb.checkpoints),
+        best_timesteps=best_cb.best_timesteps,
+        best_val_cost=best_cb.best_cost,
+        stopped_early=best_cb.stopped_early,
+        train_records=train_records,
+        train_kpis=train_kpis,
+        train_total_cost=train_total_cost,
+        split=split_info,
     )
 
 
@@ -1388,7 +1817,8 @@ def run_training_pipeline(config, progress_callback=None, run_dir=None, verbose=
 # 7. Plotting & Export Utilities
 # =============================================================================
 def export_to_excel(records, future_records, product, location, total_cost, out_path='results.xlsx',
-                    hist_demand=None, hist_week_labels=None, base_stock_results=None):
+                    hist_demand=None, hist_week_labels=None, base_stock_results=None,
+                    split=None):
     base_stock_results = base_stock_results or []
 
     hist_rows = [{
@@ -1428,6 +1858,15 @@ def export_to_excel(records, future_records, product, location, total_cost, out_
         {'Metric': 'Avg Inventory (units)',  'Value': round(ppo_kpis['Avg Inventory'], 2)},
         {'Metric': 'Forecast Weeks',          'Value': len(records)},
     ]
+    # State plainly what the numbers above were measured on — a spreadsheet detached from
+    # the run directory would otherwise carry no trace of the train/test split.
+    if split and split.get('kpis_are_held_out'):
+        summary_rows.append({'Metric': 'KPI Scope',
+                             'Value': f"Held-out ({split.get('n_test')} test scenarios, "
+                                      "never trained on)"})
+    else:
+        summary_rows.append({'Metric': 'KPI Scope',
+                             'Value': 'In-sample (measured on training scenarios)'})
 
     comp_rows = [{'Policy': 'PPO Agent', **ppo_kpis}]
     for b in base_stock_results:
@@ -1470,7 +1909,7 @@ def export_to_excel(records, future_records, product, location, total_cost, out_
 def save_run_artifacts(run_dir, config, model, records, future_records, product, location,
                        total_cost, lead_time, started_at, finished_at, duration_seconds,
                        hist_demand=None, hist_week_labels=None, base_stock_results_data=None,
-                       per_scenario_records=None):
+                       per_scenario_records=None, split=None):
 
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1492,6 +1931,9 @@ def save_run_artifacts(run_dir, config, model, records, future_records, product,
         'total_ordered': kpis['total_ordered'],
         'avg_inventory': round(kpis['avg_inventory'], 2),
         'forecast_weeks': len(records),
+        # Records whether the KPIs above are held-out or in-sample. Runs saved before the
+        # split existed carry no 'split' key at all, and readers treat that as in-sample.
+        'split': split or {},
     }
     with open(run_dir / 'config.json', 'w', encoding='utf-8') as f:
         json.dump(config_payload, f, indent=2, default=_json_default)
@@ -1503,6 +1945,7 @@ def save_run_artifacts(run_dir, config, model, records, future_records, product,
         out_path=str(run_dir / 'results.xlsx'),
         hist_demand=hist_demand, hist_week_labels=hist_week_labels,
         base_stock_results=base_stock_results_data,
+        split=split,
     )
     visualize_results(
         records, product, location, future_records=future_records,
@@ -1526,6 +1969,7 @@ def save_run_artifacts(run_dir, config, model, records, future_records, product,
             'forecast_weeks': len(records),
         },
         'base_stock_results': _serialize_base_stock_results(base_stock_results_data),
+        'split': split or {},
     }
     if per_scenario_records:
         records_payload['per_scenario_records'] = {

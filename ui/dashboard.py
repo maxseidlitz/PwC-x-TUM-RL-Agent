@@ -625,9 +625,22 @@ def _trim_run_data(run: LoadedRun, min_hist: int, min_fut: int) -> tuple[list, l
     return records, future_records
 
 
+def kpi_scope_label(split: dict | None) -> str:
+    """Human-readable statement of what the run's KPIs were measured on.
+
+    Runs saved before the train/test split existed carry no split info; their KPIs were
+    computed on the same scenarios the agent trained on, and pre-fix runs additionally
+    trained with a leaked (perfect-foresight) forecast — hence the explicit warning.
+    """
+    if split and split.get('kpis_are_held_out'):
+        return f"Held-out ({split.get('n_test', '?')} test scenarios, never trained on)"
+    return 'In-sample — KPIs measured on training scenarios (pre-split run, likely leaked forecast)'
+
+
 def compute_comparison_kpis(runs: list[LoadedRun]) -> pd.DataFrame:
     rows = [
         ('Total Cost (€)', lambda r: f"€{r.config.get('total_cost', 0):,.0f}"),
+        ('KPI scope', lambda r: kpi_scope_label(r.config.get('split'))),
         ('Service Level (%)', lambda r: f"{r.config.get('service_level', 0):.1f}%"),
         ('Timesteps', lambda r: f"{r.config.get('timesteps', 0):,}"),
         ('Duration (s)', lambda r: f"{r.config.get('duration_seconds', 0):.1f}"),

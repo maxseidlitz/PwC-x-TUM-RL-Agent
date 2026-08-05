@@ -24,7 +24,10 @@ env = SingleEchelonEnv(
     demand_data=demand, forecast_data=demand, lead_time=lead_time,
     initial_inventory=initial_inventory, holding_cost=holding_cost,
     ordering_cost=ordering_cost, lost_sales_cost=lost_sales_cost,
-    max_order_qty=max_order_qty, n_forecast_weeks=4
+    max_order_qty=max_order_qty, n_forecast_weeks=4,
+    # Pinned to the pre-forecast_mode behaviour so this sanity check keeps measuring what it
+    # measured when it was written. Not a leak concern: the demand series here is synthetic.
+    forecast_mode='perfect',
 )
 
 print(f"Env: {len(demand)}-week episodes, lead_time={lead_time}, max_order_qty={max_order_qty}")

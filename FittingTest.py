@@ -45,29 +45,56 @@ if str(ROOT) not in sys.path:
 
 from inventory_ppo import (  # noqa: E402
     DEFAULT_CSV_PATH,
+    FORECAST_MODES,
+    FORECAST_MODES_WITH_LOOKAHEAD,
+    BestCostCallback,
     SingleEchelonEnv,
     TrainingConfig,
+    _service_level_S,
+    _simulate_policy,
+    align_checkpoint_interval,
     compute_base_stock_baselines,
+    evaluate_scenario_costs,
     load_csv_scenarios,
 )
 
 # --------------------------------------------------------------------------------------
-# Defaults — the project's standard configuration for Strawberry / Lissabon
+# Defaults — taken from TrainingConfig so the test measures the configuration the pipeline
+# actually runs. These used to be hardcoded and had drifted: order_smoothing_penalty sat at
+# 0 while the pipeline used 50, and gamma / gae_lambda / clip_range / ent_coef were never
+# passed to PPO at all, so the test silently ran on stable-baselines3 defaults instead of
+# the project's tuned values. Anything genuinely test-specific is spelled out below.
 # --------------------------------------------------------------------------------------
-D_PRODUCT = 'Ice Cream Strawberry Flavor'
-D_LOCATION = 'Logistics Hub Lissabon'
+_CFG = TrainingConfig()
+
+D_PRODUCT = _CFG.product
+D_LOCATION = _CFG.location
+D_LEARNING_RATE = _CFG.learning_rate      # UI shows this as 0.00050
+D_LEAD_TIME = _CFG.lead_time
+D_HOLDING_COST = float(_CFG.holding_cost)
+D_ORDERING_COST = float(_CFG.ordering_cost)
+D_LOST_SALES_COST = float(_CFG.lost_sales_cost)
+D_N_FORECAST_WEEKS = _CFG.n_forecast_weeks
+D_INITIAL_INVENTORY = _CFG.initial_inventory  # raised by the cold-start guard, as the pipeline does
+D_ORDER_SMOOTHING = _CFG.order_smoothing_penalty
+D_N_STEPS = _CFG.n_steps
+D_BATCH_SIZE = _CFG.batch_size
+D_GAMMA = _CFG.gamma
+D_GAE_LAMBDA = _CFG.gae_lambda
+D_CLIP_RANGE = _CFG.clip_range
+D_ENT_COEF = _CFG.ent_coef
+D_FORECAST_MODE = _CFG.forecast_mode
+D_FORECAST_EWMA_ALPHA = _CFG.forecast_ewma_alpha
+D_FORECAST_NOISE_SIGMA = _CFG.forecast_noise_sigma
+D_VALIDATION_FRACTION = _CFG.validation_fraction
+D_CHECKPOINT_EVAL_SCENARIOS = _CFG.checkpoint_eval_scenarios
+D_EARLY_STOPPING_PATIENCE = _CFG.early_stopping_patience
+
+# Test-specific: the pipeline default of 10,000 steps is far too short to diagnose a fit.
 D_TIMESTEPS = 5_000_000
-D_LEARNING_RATE = 5e-4       # UI shows this as 0.00050
-D_LEAD_TIME = 2
-D_HOLDING_COST = 13.0
-D_ORDERING_COST = 60.0
-D_LOST_SALES_COST = 2500.0
+# The pipeline derives this from the data (4x peak demand); pinned here so the split and the
+# baselines see one fixed cap. Verified to equal suggest_max_order_qty() for this product.
 D_MAX_ORDER_QTY = 216
-D_N_FORECAST_WEEKS = 4
-D_INITIAL_INVENTORY = 0      # raised by the cold-start guard, exactly as the pipeline does
-D_ORDER_SMOOTHING = 0 #50
-D_N_STEPS = 2048
-D_BATCH_SIZE = 64
 
 # Five seeds is the minimum that makes a median meaningful and gives a usable estimate of
 # the between-seed spread. 42 first so the headline run matches the project default.
@@ -85,6 +112,44 @@ D_EVAL_SAMPLE = 150          # scenarios per side at each checkpoint (final eval
 D_FINAL_SAMPLE = 555         # scenarios per side for the final measurement
 
 UNDERFIT_THRESHOLD_PCT = 10.0   # % above the best realizable baseline
+
+# --- Overfitting criterion -------------------------------------------------------------
+# A pure significance test ("is the mean gap distinguishable from zero across seeds?") is
+# not enough here. With five seeds whose gaps are highly consistent, the between-seed SE
+# collapses to a few hundred EUR, so *any* systematic offset — including one produced by
+# the split rather than by training — clears 2 SE and reads as overfitting. The earlier
+# 5M-step run tripped exactly that way on a 0.37 % gap.
+#
+# Two extra conditions close it:
+#   * the gap must beat what a *fixed, non-learning* policy shows on the same two subsets
+#     (the null model — see null_model_gap), which is the gap the split itself produces;
+#   * the gap must exceed an absolute floor, so economically irrelevant effects never
+#     become a finding.
+# The gap's trend over training is reported alongside: overfitting grows with training, so
+# a flat gap is the strongest single indicator that the effect is not caused by learning.
+OVERFIT_MIN_PCT = 2.0          # absolute floor for the median gap
+OVERFIT_NULL_MARGIN_PCT = 1.0  # how far the gap must exceed the null model's gap
+
+# --- Stress holdout (Fix 6, option B) --------------------------------------------------
+# The scenario split can't measure real generalization: all 2,778 scenarios are i.i.d.
+# draws from one generator, so held-out scenarios are statistically identical to training
+# ones. These transforms create the distribution shift the split lacks. Each is a
+# deterministic function of a held-out scenario — no new data, no extra RNG — answering
+# "what happens to the trained policy when demand behaves differently than history?"
+# The agent and the base-stock reference face the shift equally blind: neither is
+# recalibrated on the stressed series.
+STRESS_TRANSFORMS = {
+    'level_up_30': ('demand surge +30 %', lambda x: x * 1.3),
+    'level_down_30': ('demand slump -30 %', lambda x: x * 0.7),
+    'vol_up_50': ('volatility +50 % around the scenario mean',
+                  lambda x: np.clip(x.mean() + (x - x.mean()) * 1.5, 0.0, None)),
+}
+
+
+def build_stress_sets(scenarios):
+    """Apply every stress transform to a scenario list. Inputs are not mutated."""
+    return {name: [fn(np.asarray(s, dtype=float)) for s in scenarios]
+            for name, (_, fn) in STRESS_TRANSFORMS.items()}
 
 
 @dataclass
@@ -120,9 +185,19 @@ class SeedRun:
     final: FitResult
     curve: list[FitResult] = field(default_factory=list)
     seconds: float = 0.0
+    # Checkpoint selection (Fix 2): which policy was actually kept, and how the training
+    # scenarios were divided between fitting and selection.
+    best_timesteps: int = 0
+    best_val_cost: float = float('nan')
+    stopped_early: bool = False
+    n_fit: int = 0
+    n_val: int = 0
+    # Stress holdout (Fix 6, option B): mean cost per stress variant on the transformed
+    # held-out sample.
+    stress: dict = field(default_factory=dict)
 
 
-def build_env(demand, args, initial_inventory, scenarios=None):
+def build_env(demand, args, initial_inventory, scenarios=None, forecast_prior=None):
     """Environment matching run_training_pipeline, including its max_steps trim."""
     env = SingleEchelonEnv(
         demand_data=demand,
@@ -136,6 +211,12 @@ def build_env(demand, args, initial_inventory, scenarios=None):
         max_order_qty=args.max_order_qty,
         n_forecast_weeks=args.n_forecast_weeks,
         order_smoothing_penalty=args.order_smoothing_penalty,
+        forecast_mode=args.forecast_mode,
+        forecast_ewma_alpha=args.forecast_ewma_alpha,
+        forecast_noise_sigma=args.forecast_noise_sigma,
+        # Always the pooled *training* prior, including for the held-out env: the forecaster's
+        # starting level must not be seeded from data the agent is being tested on.
+        forecast_prior=forecast_prior,
     )
     # The pipeline drops the last lead_time steps so every order placed is still
     # evaluable inside the episode — mirror that here or costs are not comparable.
@@ -150,19 +231,9 @@ def evaluate(model, scenarios, eval_env) -> np.ndarray:
     Reuses one env and swaps its demand series. Safe because the eval env is built with
     ``demand_scenarios=None``, so ``reset()`` never overwrites the assignment below.
     """
-    costs = []
-    for demand in scenarios:
-        eval_env.demand_data = demand
-        eval_env.forecast_data = demand
-        obs, _ = eval_env.reset()
-        total, done = 0.0, False
-        while not done:
-            action, _ = model.predict(obs, deterministic=True)
-            obs, _, terminated, truncated, info = eval_env.step(action)
-            total += -float(info['reward'])   # info carries real cost, not shaped reward
-            done = terminated or truncated
-        costs.append(total)
-    return np.array(costs, dtype=float)
+    # Delegates to the shared implementation so the fitting test and the training pipeline
+    # cannot drift apart in how they roll out and price a policy.
+    return evaluate_scenario_costs(model, scenarios, eval_env)
 
 
 class FitCurveCallback(BaseCallback):
@@ -189,38 +260,148 @@ class FitCurveCallback(BaseCallback):
         return True
 
 
-def run_single_seed(args, seed, train_arrays, test_arrays, initial_inventory) -> SeedRun:
+def carve_validation(train_arrays, validation_fraction):
+    """Split the training scenarios into (fit, validation).
+
+    Checkpoint selection needs its own scenarios. They come out of the *training* side:
+    selecting on the held-out set would tune the model against the very scenarios the
+    generalization gap is measured on, quietly turning the held-out estimate into a training
+    estimate. Seeded independently of the training seed so every seed — and the null-model
+    control — sees the same division.
+    """
+    vr = np.random.default_rng(0)
+    v_perm = vr.permutation(len(train_arrays))
+    n_val = min(max(int(round(validation_fraction * len(train_arrays))), 1),
+                len(train_arrays) - 1)
+    return ([train_arrays[i] for i in v_perm[n_val:]],
+            [train_arrays[i] for i in v_perm[:n_val]])
+
+
+def final_samples(fit_arrays, test_arrays, final_sample):
+    """The scenario subsets the final measurement runs on, identical across seeds.
+
+    Shared with the null-model control so the agent's gap and the reference gap are computed
+    over exactly the same scenarios — otherwise the comparison would confound the two
+    policies with two different samples.
+    """
+    fr = np.random.default_rng(1)
+    n_tr = min(final_sample, len(fit_arrays))
+    n_te = min(final_sample, len(test_arrays))
+    return ([fit_arrays[i] for i in fr.choice(len(fit_arrays), n_tr, replace=False)],
+            [test_arrays[i] for i in fr.choice(len(test_arrays), n_te, replace=False)])
+
+
+def fixed_base_stock_cost(args, scenarios, initial_inventory, S):
+    """Mean total cost of a fixed base-stock policy over a scenario set.
+
+    Episodes are trimmed to the agent's effective horizon (``- n_forecast_weeks - lead_time``,
+    matching build_env), otherwise the reference would price more weeks than the agent does
+    and the costs would not be comparable.
+    """
+    totals = []
+    for demand in scenarios:
+        demand = np.asarray(demand, dtype=float)
+        horizon = max(len(demand) - args.n_forecast_weeks - args.lead_time, 1)
+        demand = demand[:horizon]
+        records = _simulate_policy(
+            'null', demand, demand, list(range(len(demand))), args.lead_time,
+            initial_inventory, args.holding_cost, args.ordering_cost,
+            args.lost_sales_cost,
+            lambda _step, pos, _fc: max(float(S) - pos, 0.0),
+        )
+        totals.append(sum(-r['reward'] for r in records))
+    return float(np.mean(totals))
+
+
+def null_model_gap(args, final_tr, final_te, initial_inventory, S):
+    """Train/test gap of a fixed, non-learning base-stock policy on the same two subsets.
+
+    A policy with no fitted parameters cannot overfit, so any gap it shows is sampling noise
+    between the two scenario sets. That is the floor an agent's gap has to clear before
+    "the agent overfits" is a defensible reading of it.
+    """
+    tr = fixed_base_stock_cost(args, final_tr, initial_inventory, S)
+    te = fixed_base_stock_cost(args, final_te, initial_inventory, S)
+    return tr, te, ((te - tr) / tr * 100.0 if tr else 0.0)
+
+
+def gap_trend_per_million(run):
+    """Slope of the train/test gap across training, in percentage points per 1M timesteps.
+
+    Overfitting is a process: the gap widens as the model absorbs more of the training set.
+    A gap that is already at its final size after the first few checkpoints is a property of
+    the two samples, not of learning.
+    """
+    if len(run.curve) < 3:
+        return float('nan')
+    x = np.array([c.timesteps for c in run.curve], dtype=float)
+    y = np.array([c.gap_pct for c in run.curve], dtype=float)
+    return float(np.polyfit(x, y, 1)[0] * 1_000_000)
+
+
+def run_single_seed(args, seed, train_arrays, test_arrays, initial_inventory,
+                    forecast_prior, stress_sets=None) -> SeedRun:
     """Train one agent and measure its seen/unseen cost. Envs are rebuilt per seed so no
     state leaks between runs."""
-    train_env = build_env(train_arrays[0], args, initial_inventory, scenarios=train_arrays)
-    eval_env = build_env(train_arrays[0], args, initial_inventory, scenarios=None)
+    fit_arrays, val_arrays = carve_validation(train_arrays, args.validation_fraction)
+
+    train_env = build_env(fit_arrays[0], args, initial_inventory, scenarios=fit_arrays,
+                          forecast_prior=forecast_prior)
+    eval_env = build_env(fit_arrays[0], args, initial_inventory, scenarios=None,
+                         forecast_prior=forecast_prior)
+    ckpt_env = build_env(fit_arrays[0], args, initial_inventory, scenarios=None,
+                         forecast_prior=forecast_prior)
     train_env.reset(seed=seed)
     train_env.action_space.seed(seed)
 
     # Same evaluation subsets for every seed -> differences are training effects only.
     er = np.random.default_rng(0)
-    tr_sample = [train_arrays[i] for i in
-                 er.choice(len(train_arrays), min(args.eval_sample, len(train_arrays)), replace=False)]
+    tr_sample = [fit_arrays[i] for i in
+                 er.choice(len(fit_arrays), min(args.eval_sample, len(fit_arrays)), replace=False)]
     te_sample = [test_arrays[i] for i in
                  er.choice(len(test_arrays), min(args.eval_sample, len(test_arrays)), replace=False)]
     curve = FitCurveCallback(tr_sample, te_sample, eval_env, args.eval_every, seed)
+    # Never checkpoint more often than PPO updates: between two rollouts the policy is
+    # unchanged, so the extra measurement is identical and would count against `patience`.
+    # A no-op at the default (eval_every 250k vs n_steps 2048), a guard against odd configs.
+    ckpt_every = align_checkpoint_interval(args.eval_every, args.n_steps)
+    best_cb = BestCostCallback(
+        val_arrays[:args.checkpoint_eval_scenarios], ckpt_env, ckpt_every,
+        patience=args.early_stopping_patience, label='val', verbose=0,
+    )
 
     t0 = time.time()
     model = PPO('MlpPolicy', train_env, verbose=0, learning_rate=args.learning_rate,
+                gamma=args.gamma, gae_lambda=args.gae_lambda, clip_range=args.clip_range,
+                ent_coef=args.ent_coef,
                 n_steps=args.n_steps, batch_size=args.batch_size, seed=seed)
-    model.learn(total_timesteps=args.timesteps, callback=curve)
+    model.learn(total_timesteps=args.timesteps, callback=[curve, best_cb])
+    best_cb.restore_best(model)
     elapsed = time.time() - t0
 
-    n_tr = min(args.final_sample, len(train_arrays))
-    n_te = min(args.final_sample, len(test_arrays))
-    fr = np.random.default_rng(1)
-    final_tr = [train_arrays[i] for i in fr.choice(len(train_arrays), n_tr, replace=False)]
-    final_te = [test_arrays[i] for i in fr.choice(len(test_arrays), n_te, replace=False)]
+    final_tr, final_te = final_samples(fit_arrays, test_arrays, args.final_sample)
+    n_tr, n_te = len(final_tr), len(final_te)
     tr_costs = evaluate(model, final_tr, eval_env)
     te_costs = evaluate(model, final_te, eval_env)
-    final = FitResult(args.timesteps, float(tr_costs.mean()), float(tr_costs.std()),
+    # Recorded at the checkpoint actually kept, not at the timestep budget — otherwise the
+    # artifacts would claim a policy was trained for longer than the one being measured.
+    final = FitResult(best_cb.best_timesteps or args.timesteps,
+                      float(tr_costs.mean()), float(tr_costs.std()),
                       float(te_costs.mean()), float(te_costs.std()), n_tr, n_te, seed)
-    return SeedRun(seed=seed, final=final, curve=curve.history, seconds=elapsed)
+
+    # Stress evaluation runs on the *kept* policy — restore_best already happened above.
+    # The eval env keeps its training forecast prior: a deployed forecaster would enter a
+    # demand shift with its historical level too, so adapting from the old prior is part of
+    # what is being measured.
+    stress = {}
+    if stress_sets:
+        for name, scen in stress_sets.items():
+            stress[name] = float(evaluate(model, scen, eval_env).mean())
+
+    return SeedRun(seed=seed, final=final, curve=curve.history, seconds=elapsed,
+                   best_timesteps=best_cb.best_timesteps, best_val_cost=best_cb.best_cost,
+                   stopped_early=best_cb.stopped_early, n_fit=len(fit_arrays),
+                   n_val=len(val_arrays), stress=stress)
 
 
 def parse_args(argv=None):
@@ -244,6 +425,20 @@ def parse_args(argv=None):
     p.add_argument('--order-smoothing-penalty', type=float, default=D_ORDER_SMOOTHING)
     p.add_argument('--n-steps', type=int, default=D_N_STEPS)
     p.add_argument('--batch-size', type=int, default=D_BATCH_SIZE)
+    p.add_argument('--gamma', type=float, default=D_GAMMA)
+    p.add_argument('--gae-lambda', type=float, default=D_GAE_LAMBDA)
+    p.add_argument('--clip-range', type=float, default=D_CLIP_RANGE)
+    p.add_argument('--ent-coef', type=float, default=D_ENT_COEF)
+    p.add_argument('--forecast-mode', choices=FORECAST_MODES, default=D_FORECAST_MODE,
+                   help="how the observable forecast is derived from demand; 'ewma' (default) "
+                        "uses no future information, 'perfect'/'noisy' are lookahead ablations")
+    p.add_argument('--forecast-ewma-alpha', type=float, default=D_FORECAST_EWMA_ALPHA)
+    p.add_argument('--forecast-noise-sigma', type=float, default=D_FORECAST_NOISE_SIGMA)
+    p.add_argument('--validation-fraction', type=float, default=D_VALIDATION_FRACTION,
+                   help='share of the training scenarios reserved for checkpoint selection')
+    p.add_argument('--checkpoint-eval-scenarios', type=int, default=D_CHECKPOINT_EVAL_SCENARIOS)
+    p.add_argument('--early-stopping-patience', type=int, default=D_EARLY_STOPPING_PATIENCE,
+                   help='checkpoints without improvement before training stops; 0 disables')
     p.add_argument('--test-fraction', type=float, default=D_TEST_FRACTION)
     p.add_argument('--split-seed', type=int, default=D_SPLIT_SEED)
     p.add_argument('--eval-every', type=int, default=D_EVAL_EVERY)
@@ -279,6 +474,11 @@ def main(argv=None) -> int:
     train_arrays = [arrays[i] for i in perm[n_test:]]
     test_arrays = [arrays[i] for i in perm[:n_test]]
 
+    # Prior for the causal EWMA forecaster, pooled over the *training* scenarios only. Used
+    # for both envs so the held-out evaluation cannot leak its own level back through the
+    # forecaster's seed value.
+    forecast_prior = float(np.concatenate(train_arrays).mean())
+
     est_min = len(args.seeds) * args.timesteps / 1_000_000 * 190 / 60
     print(f'Product / location : {args.product} @ {args.location}')
     print(f'Scenarios          : {len(arrays):,} total -> {len(train_arrays):,} train / '
@@ -290,7 +490,16 @@ def main(argv=None) -> int:
     print(f'Environment        : lead time {args.lead_time} wk, max order {args.max_order_qty}, '
           f'forecast horizon {args.n_forecast_weeks} wk')
     print(f'Initial inventory  : {initial_inventory} (cold-start guard from {args.initial_inventory})')
+    print(f'Forecast           : {args.forecast_mode}'
+          + (f' (alpha {args.forecast_ewma_alpha}, prior {forecast_prior:.1f})'
+             if args.forecast_mode == 'ewma' else '')
+          + (f' (sigma {args.forecast_noise_sigma})' if args.forecast_mode == 'noisy' else ''))
     print(f'Estimated runtime  : ~{est_min:.0f} min')
+
+    if args.forecast_mode in FORECAST_MODES_WITH_LOOKAHEAD:
+        print(f"\nWARNING: forecast_mode='{args.forecast_mode}' builds the observed forecast "
+              'from realized future demand. Costs from this run are an ablation bound, not a '
+              'deployment-realistic result — do not report them as achievable.')
 
     if len(args.seeds) < 5:
         print(f'\nWARNING: only {len(args.seeds)} seed(s). Between-seed spread on this '
@@ -316,14 +525,44 @@ def main(argv=None) -> int:
         print(f'  best realizable baseline: {best["label"]} at '
               f'{best["kpis"]["Total Cost (€)"]:,.0f} EUR')
 
+    # ---- null model: the gap the split produces on its own ----------------------------
+    # Measured on exactly the subsets the agents are scored on, with a fixed policy that has
+    # nothing to fit. Prefers the best realizable baseline's own S; the dynamic order-up-to
+    # policies carry no S, so fall back to a high-service-level base stock.
+    fit_arrays, _ = carve_validation(train_arrays, args.validation_fraction)
+    null_tr_sample, null_te_sample = final_samples(fit_arrays, test_arrays, args.final_sample)
+    null_S = best.get('S') if best else None
+    if null_S is None:
+        pooled = np.concatenate(train_arrays)
+        null_S = _service_level_S(float(pooled.mean()), float(pooled.std()), args.lead_time, 0.999)
+    null_train, null_test, null_gap_pct = null_model_gap(
+        args, null_tr_sample, null_te_sample, initial_inventory, null_S)
+    print(f'  null model (fixed base stock S={null_S}): train {null_train:,.0f} | '
+          f'test {null_test:,.0f} | gap {null_gap_pct:+.2f} % '
+          f'(n={len(null_tr_sample)}/{len(null_te_sample)})')
+
+    # ---- stress holdout (Fix 6, option B) ---------------------------------------------
+    # Deterministic transforms of the held-out sample; the base-stock reference keeps its
+    # training-calibrated S, so agent and reference face the shift equally unprepared.
+    stress_sets = build_stress_sets(null_te_sample)
+    stress_refs = {name: fixed_base_stock_cost(args, scen, initial_inventory, null_S)
+                   for name, scen in stress_sets.items()}
+    print('  -> a policy that cannot overfit still shows this gap; it is the split\'s own noise')
+    if min(len(null_tr_sample), len(null_te_sample)) < 200:
+        print('  NOTE: few scenarios per side — this reference gap is itself noisy; treat the '
+              'overfitting verdict as indicative only')
+
     # ---- train every seed --------------------------------------------------------------
     runs: list[SeedRun] = []
     for i, seed in enumerate(args.seeds, 1):
         print(f'\n--- Seed {seed}  ({i}/{len(args.seeds)}) ---', flush=True)
-        run = run_single_seed(args, seed, train_arrays, test_arrays, initial_inventory)
+        run = run_single_seed(args, seed, train_arrays, test_arrays, initial_inventory,
+                              forecast_prior, stress_sets=stress_sets)
         runs.append(run)
+        kept = (f'kept checkpoint @ {run.best_timesteps:,}'
+                + (' (early stop)' if run.stopped_early else ''))
         print(f'    final: train {run.final.train_mean:,.0f} | test {run.final.test_mean:,.0f} '
-              f'| gap {run.final.gap_pct:+.2f} %  ({run.seconds / 60:.1f} min)', flush=True)
+              f'| gap {run.final.gap_pct:+.2f} %  ({run.seconds / 60:.1f} min, {kept})', flush=True)
 
     # ---- aggregate across seeds --------------------------------------------------------
     gaps_abs = [r.final.gap_abs for r in runs]
@@ -335,7 +574,17 @@ def main(argv=None) -> int:
     # The seed is the unit of replication for "does training overfit", so the gap is
     # tested against the spread *between* seeds, not against scenario sampling noise.
     gap_se = float(np.std(gaps_abs, ddof=1) / np.sqrt(len(gaps_abs))) if len(gaps_abs) > 1 else float('nan')
-    overfit = bool(len(gaps_abs) > 1 and mean_gap > 2 * gap_se)
+    median_gap_pct = float(statistics.median(gaps_pct))
+    trends = [gap_trend_per_million(r) for r in runs]
+    trends = [t for t in trends if np.isfinite(t)]
+    median_trend = float(statistics.median(trends)) if trends else float('nan')
+
+    # All three must hold. Significance alone flagged a 0.37 % gap as overfitting on the
+    # previous run purely because the seeds agreed with each other.
+    sig = bool(len(gaps_abs) > 1 and mean_gap > 2 * gap_se)
+    beats_null = bool(median_gap_pct > null_gap_pct + OVERFIT_NULL_MARGIN_PCT)
+    material = bool(median_gap_pct > OVERFIT_MIN_PCT)
+    overfit = bool(sig and beats_null and material)
 
     median_test = float(statistics.median(test_means))
     underfit, excess = None, None
@@ -364,12 +613,55 @@ def main(argv=None) -> int:
     else:
         print('  (single seed — no between-seed error available)')
 
-    print(f"\nOverfitting  : {'YES — held-out cost significantly higher across seeds' if overfit else 'no (mean gap within between-seed noise)'}")
+    print(f'Null-model gap (fixed policy): {null_gap_pct:+.2f} %   '
+          f'agent gap (median): {median_gap_pct:+.2f} %')
+    # A rising trend only points at overfitting when the gap is actually positive. A gap
+    # that drifts upward while still sitting below zero is closing, not widening — reading
+    # that as overfitting would contradict the verdict printed a few lines down.
+    if median_trend > 0.1 and median_gap_pct > 0:
+        trend_note = 'widening on a positive gap — consistent with overfitting'
+    elif median_trend > 0.1:
+        trend_note = 'rising, but the gap is still negative — held-out remains cheaper'
+    else:
+        trend_note = 'flat/narrowing — not driven by training'
+    print(f'Gap trend over training      : {median_trend:+.2f} pp per 1M steps ({trend_note})')
+
+    print('\nOverfitting criterion (all three must hold):')
+    print(f'  [{"x" if sig else " "}] gap distinguishable from zero across seeds '
+          f'(mean {mean_gap:+,.0f} vs 2 SE {2 * gap_se:,.0f})')
+    print(f'  [{"x" if beats_null else " "}] gap exceeds the null model by >{OVERFIT_NULL_MARGIN_PCT:.1f} pp '
+          f'({median_gap_pct:+.2f} % vs {null_gap_pct:+.2f} %)')
+    print(f'  [{"x" if material else " "}] gap exceeds the {OVERFIT_MIN_PCT:.1f} % materiality floor')
+    print(f"\nOverfitting  : {'YES — larger than the split can explain, across seeds' if overfit else 'no'}")
     if best:
         print(f"Underfitting : {f'YES — median is {excess:+.1f} % vs best realizable baseline' if underfit else f'no ({excess:+.1f} % vs baseline)'}")
 
     verdict = 'OVERFITTING' if overfit else ('UNDERFITTING' if underfit else 'HEALTHY FIT')
     print(f'\nVERDICT ({len(runs)} seeds): {verdict}')
+
+    # ---- stress robustness report ------------------------------------------------------
+    stress_summary = {}
+    if runs and runs[0].stress:
+        print('\nStress robustness (deterministic transforms of the held-out sample):')
+        print(f"{'variant':<16}{'agent (median)':>16}{'vs unstressed':>15}"
+              f"{'base-stock ref':>16}{'agent/ref':>11}")
+        for name, (label, _) in STRESS_TRANSFORMS.items():
+            agent_med = float(statistics.median(r.stress[name] for r in runs))
+            delta_pct = (agent_med - median_test) / median_test * 100.0 if median_test else 0.0
+            ref = stress_refs[name]
+            ratio = agent_med / ref if ref else float('nan')
+            stress_summary[name] = {
+                'label': label,
+                'agent_median': agent_med,
+                'delta_vs_unstressed_pct': delta_pct,
+                'base_stock_ref': ref,
+                'agent_over_ref': ratio,
+                'per_seed': {r.seed: r.stress[name] for r in runs},
+            }
+            print(f'{name:<16}{agent_med:>16,.0f}{delta_pct:>+14.1f} %'
+                  f'{ref:>16,.0f}{ratio:>11.2f}')
+        print('  agent/ref < 1: the agent handles the shift better than a fixed base-stock '
+              'policy calibrated on the same training data')
 
     # ---- artifacts ----------------------------------------------------------------------
     out_dir = Path(args.out_dir) / started.strftime('%Y-%m-%d_%H%M%S')
@@ -386,17 +678,30 @@ def main(argv=None) -> int:
                     f'{fin.test_mean:.2f},{fin.test_std:.2f},{fin.gap_pct:.4f},1\n')
 
     with open(out_dir / 'per_seed.csv', 'w', encoding='utf-8') as f:
-        f.write('seed,train_mean,test_mean,gap_abs,gap_pct,within_run_se,seconds\n')
+        f.write('seed,train_mean,test_mean,gap_abs,gap_pct,within_run_se,seconds,'
+                'best_timesteps,best_val_cost,stopped_early\n')
         for r in runs:
             fin = r.final
             f.write(f'{r.seed},{fin.train_mean:.2f},{fin.test_mean:.2f},{fin.gap_abs:.2f},'
-                    f'{fin.gap_pct:.4f},{fin.standard_error:.2f},{r.seconds:.1f}\n')
+                    f'{fin.gap_pct:.4f},{fin.standard_error:.2f},{r.seconds:.1f},'
+                    f'{r.best_timesteps},{r.best_val_cost:.2f},{int(r.stopped_early)}\n')
 
     summary = {
-        'config': {**vars(args), 'effective_initial_inventory': initial_inventory},
+        'config': {**vars(args), 'effective_initial_inventory': initial_inventory,
+                   'forecast_prior': forecast_prior,
+                   'forecast_uses_lookahead': args.forecast_mode in FORECAST_MODES_WITH_LOOKAHEAD},
         'split': {'n_total': len(arrays), 'n_train': len(train_arrays),
                   'n_test': len(test_arrays), 'test_fraction': args.test_fraction,
-                  'split_seed': args.split_seed},
+                  'split_seed': args.split_seed,
+                  'n_fit': runs[0].n_fit if runs else 0,
+                  'n_validation': runs[0].n_val if runs else 0,
+                  'validation_fraction': args.validation_fraction},
+        'checkpoint_selection': {
+            'patience': args.early_stopping_patience,
+            'eval_every': args.eval_every,
+            'best_timesteps': [r.best_timesteps for r in runs],
+            'stopped_early': [r.stopped_early for r in runs],
+        },
         'per_seed': [asdict(r.final) for r in runs],
         'aggregate': {
             'n_seeds': len(runs),
@@ -406,7 +711,24 @@ def main(argv=None) -> int:
             'mean_gap_abs': mean_gap,
             'between_seed_se': gap_se,
             'between_seed_spread_pct': spread,
+            'gap_trend_pp_per_million': median_trend,
         },
+        'null_model': {
+            'S': int(null_S),
+            'train_mean': null_train,
+            'test_mean': null_test,
+            'gap_pct': null_gap_pct,
+            'note': 'fixed base-stock policy on the same subsets; cannot overfit, so this '
+                    'gap is what the train/test split produces by itself',
+        },
+        'overfit_criterion': {
+            'significant_across_seeds': sig,
+            'exceeds_null_model': beats_null,
+            'exceeds_materiality_floor': material,
+            'min_pct': OVERFIT_MIN_PCT,
+            'null_margin_pct': OVERFIT_NULL_MARGIN_PCT,
+        },
+        'stress': stress_summary,
         'overfitting': overfit,
         'underfitting': underfit,
         'excess_vs_baseline_pct': excess,

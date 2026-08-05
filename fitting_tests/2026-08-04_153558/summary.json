@@ -1,0 +1,119 @@
+{
+  "config": {
+    "csv_path": "/Users/maxseidlitz/1-CODING/GitHub/PwC_Study-RL-Agent/PwC-x-TUM-RL-Agent/demand_scenarios/generated_demand_scenarios.csv",
+    "product": "Ice Cream Strawberry Flavor",
+    "location": "Logistics Hub Lissabon",
+    "timesteps": 5000000,
+    "learning_rate": 0.0005,
+    "seeds": [
+      42,
+      1,
+      7,
+      123,
+      2024
+    ],
+    "lead_time": 2,
+    "holding_cost": 13.0,
+    "ordering_cost": 60.0,
+    "lost_sales_cost": 2500.0,
+    "max_order_qty": 216,
+    "n_forecast_weeks": 4,
+    "initial_inventory": 0,
+    "order_smoothing_penalty": 50.0,
+    "n_steps": 2048,
+    "batch_size": 64,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "clip_range": 0.2,
+    "ent_coef": 0.01,
+    "forecast_mode": "ewma",
+    "forecast_ewma_alpha": 0.3,
+    "forecast_noise_sigma": 0.25,
+    "test_fraction": 0.2,
+    "split_seed": 7,
+    "eval_every": 250000,
+    "eval_sample": 150,
+    "final_sample": 555,
+    "out_dir": "/Users/maxseidlitz/1-CODING/GitHub/PwC_Study-RL-Agent/PwC-x-TUM-RL-Agent/fitting_tests",
+    "effective_initial_inventory": 91,
+    "forecast_prior": 37.71405968721872,
+    "forecast_uses_lookahead": false
+  },
+  "split": {
+    "n_total": 2778,
+    "n_train": 2222,
+    "n_test": 556,
+    "test_fraction": 0.2,
+    "split_seed": 7
+  },
+  "per_seed": [
+    {
+      "timesteps": 5000000,
+      "train_mean": 207207.16216216216,
+      "train_std": 31205.89129968791,
+      "test_mean": 210367.45765765765,
+      "test_std": 31904.13900228364,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 42
+    },
+    {
+      "timesteps": 5000000,
+      "train_mean": 193873.7171171171,
+      "train_std": 23850.38147852836,
+      "test_mean": 196181.77477477476,
+      "test_std": 25122.06261460903,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 1
+    },
+    {
+      "timesteps": 5000000,
+      "train_mean": 251748.2756756757,
+      "train_std": 25401.63767476497,
+      "test_mean": 253194.72972972973,
+      "test_std": 26034.581132850784,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 7
+    },
+    {
+      "timesteps": 5000000,
+      "train_mean": 216503.63963963964,
+      "train_std": 43320.82194011833,
+      "test_mean": 218964.85945945946,
+      "test_std": 46157.98312144615,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 123
+    },
+    {
+      "timesteps": 5000000,
+      "train_mean": 198938.85225225225,
+      "train_std": 31582.29878275798,
+      "test_mean": 202498.99819819818,
+      "test_std": 34042.14079555134,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 2024
+    }
+  ],
+  "aggregate": {
+    "n_seeds": 5,
+    "median_train": 207207.16216216216,
+    "median_test": 210367.45765765765,
+    "median_gap_pct": 1.1904953863670873,
+    "mean_gap_abs": 2587.234594594588,
+    "between_seed_se": 365.38712490895455,
+    "between_seed_spread_pct": 29.061290234736802
+  },
+  "overfitting": true,
+  "underfitting": false,
+  "excess_vs_baseline_pct": 1.9671150057048645,
+  "verdict": "OVERFITTING",
+  "best_baseline": {
+    "label": "Base Stock (99.9% SL)",
+    "total_cost": 206309.12
+  },
+  "total_seconds": 5687.5
+}

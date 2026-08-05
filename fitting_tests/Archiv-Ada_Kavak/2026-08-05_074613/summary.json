@@ -1,0 +1,202 @@
+{
+  "config": {
+    "csv_path": "/Users/maxseidlitz/1-CODING/GitHub/PwC_Study-RL-Agent/PwC-x-TUM-RL-Agent/demand_scenarios/generated_demand_scenarios.csv",
+    "product": "Ice Cream Strawberry Flavor",
+    "location": "Logistics Hub Lissabon",
+    "timesteps": 5000000,
+    "learning_rate": 0.0005,
+    "seeds": [
+      42,
+      1,
+      7,
+      123,
+      2024
+    ],
+    "lead_time": 2,
+    "holding_cost": 13.0,
+    "ordering_cost": 60.0,
+    "lost_sales_cost": 2500.0,
+    "max_order_qty": 216,
+    "n_forecast_weeks": 4,
+    "initial_inventory": 0,
+    "order_smoothing_penalty": 50.0,
+    "n_steps": 2048,
+    "batch_size": 64,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "clip_range": 0.2,
+    "ent_coef": 0.01,
+    "forecast_mode": "ewma",
+    "forecast_ewma_alpha": 0.3,
+    "forecast_noise_sigma": 0.25,
+    "validation_fraction": 0.15,
+    "checkpoint_eval_scenarios": 60,
+    "early_stopping_patience": 4,
+    "test_fraction": 0.2,
+    "split_seed": 7,
+    "eval_every": 250000,
+    "eval_sample": 150,
+    "final_sample": 555,
+    "out_dir": "/Users/maxseidlitz/1-CODING/GitHub/PwC_Study-RL-Agent/PwC-x-TUM-RL-Agent/fitting_tests",
+    "effective_initial_inventory": 91,
+    "forecast_prior": 37.71405968721872,
+    "forecast_uses_lookahead": false
+  },
+  "split": {
+    "n_total": 2778,
+    "n_train": 2222,
+    "n_test": 556,
+    "test_fraction": 0.2,
+    "split_seed": 7,
+    "n_fit": 1889,
+    "n_validation": 333,
+    "validation_fraction": 0.15
+  },
+  "checkpoint_selection": {
+    "patience": 4,
+    "eval_every": 250000,
+    "best_timesteps": [
+      749568,
+      499712,
+      1249280,
+      1748992,
+      1249280
+    ],
+    "stopped_early": [
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "per_seed": [
+    {
+      "timesteps": 749568,
+      "train_mean": 206371.28108108108,
+      "train_std": 26157.79501073621,
+      "test_mean": 204681.6990990991,
+      "test_std": 24224.794969102302,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 42
+    },
+    {
+      "timesteps": 499712,
+      "train_mean": 198381.93513513514,
+      "train_std": 23170.68493552528,
+      "test_mean": 197557.81261261262,
+      "test_std": 23977.022977095494,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 1
+    },
+    {
+      "timesteps": 1249280,
+      "train_mean": 203283.16756756758,
+      "train_std": 29673.618991504933,
+      "test_mean": 201102.77297297298,
+      "test_std": 26402.811507041948,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 7
+    },
+    {
+      "timesteps": 1748992,
+      "train_mean": 193924.9045045045,
+      "train_std": 20995.710729435283,
+      "test_mean": 193445.26126126127,
+      "test_std": 21286.08241162392,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 123
+    },
+    {
+      "timesteps": 1249280,
+      "train_mean": 194118.2162162162,
+      "train_std": 22096.946162250446,
+      "test_mean": 193793.27747747747,
+      "test_std": 22905.072022961645,
+      "n_train": 555,
+      "n_test": 555,
+      "seed": 2024
+    }
+  ],
+  "aggregate": {
+    "n_seeds": 5,
+    "median_train": 198381.93513513514,
+    "median_test": 197557.81261261262,
+    "median_gap_pct": -0.41542216127750714,
+    "mean_gap_abs": -1099.7362162162142,
+    "between_seed_se": 358.92407919632865,
+    "between_seed_spread_pct": 5.808587796142613,
+    "gap_trend_pp_per_million": 0.24223506731094493
+  },
+  "null_model": {
+    "S": 129,
+    "train_mean": 187333.99099099098,
+    "test_mean": 186947.4972972973,
+    "gap_pct": -0.20631263533603642,
+    "note": "fixed base-stock policy on the same subsets; cannot overfit, so this gap is what the train/test split produces by itself"
+  },
+  "overfit_criterion": {
+    "significant_across_seeds": false,
+    "exceeds_null_model": false,
+    "exceeds_materiality_floor": false,
+    "min_pct": 2.0,
+    "null_margin_pct": 1.0
+  },
+  "stress": {
+    "level_up_30": {
+      "label": "demand surge +30 %",
+      "agent_median": 377322.0376576578,
+      "delta_vs_unstressed_pct": 90.99322505536213,
+      "base_stock_ref": 401131.6717117118,
+      "agent_over_ref": 0.9406438440713162,
+      "per_seed": {
+        "42": 477929.29657657683,
+        "1": 342021.8331531533,
+        "7": 456759.9309909912,
+        "123": 366980.35387387406,
+        "2024": 377322.0376576578
+      }
+    },
+    "level_down_30": {
+      "label": "demand slump -30 %",
+      "agent_median": 151478.56306306308,
+      "delta_vs_unstressed_pct": -23.324438016483544,
+      "base_stock_ref": 150454.60630630632,
+      "agent_over_ref": 1.0068057521261404,
+      "per_seed": {
+        "42": 182745.53063063064,
+        "1": 151478.56306306308,
+        "7": 150593.34810810813,
+        "123": 151749.43693693692,
+        "2024": 147914.5628828829
+      }
+    },
+    "vol_up_50": {
+      "label": "volatility +50 % around the scenario mean",
+      "agent_median": 274259.637964527,
+      "delta_vs_unstressed_pct": 38.825002330997435,
+      "base_stock_ref": 254238.76966497747,
+      "agent_over_ref": 1.0787482897511342,
+      "per_seed": {
+        "42": 274259.637964527,
+        "1": 268608.28734515765,
+        "7": 291564.9525760135,
+        "123": 265897.9056587838,
+        "2024": 275220.82208614866
+      }
+    }
+  },
+  "overfitting": false,
+  "underfitting": false,
+  "excess_vs_baseline_pct": -4.24184223527655,
+  "verdict": "HEALTHY FIT",
+  "best_baseline": {
+    "label": "Base Stock (99.9% SL)",
+    "total_cost": 206309.12
+  },
+  "total_seconds": 2047.4
+}
