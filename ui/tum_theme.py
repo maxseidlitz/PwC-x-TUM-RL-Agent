@@ -43,13 +43,13 @@ WIN_BG = '#E6F4EA'
 WIN_TEXT = '#1E7B34'
 
 ASSETS_DIR = Path(__file__).resolve().parent / 'assets'
-LOGO_PATH = ASSETS_DIR / 'tum_logo_white.svg'
+LOGO_PATH = ASSETS_DIR / 'tum_logo_white.png'
 
 
 def _logo_data_uri() -> str:
     if LOGO_PATH.exists():
         encoded = base64.b64encode(LOGO_PATH.read_bytes()).decode('ascii')
-        return f'data:image/svg+xml;base64,{encoded}'
+        return f'data:image/png;base64,{encoded}'
     return ''
 
 
