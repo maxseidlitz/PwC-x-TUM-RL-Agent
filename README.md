@@ -14,8 +14,9 @@ This project implements a **Single-Echelon Inventory Optimization** system using
 - **CLI Interface**: Configure experiments via command-line arguments.
 - **Streamlit UI**: Parameter configuration, training with progress/ETA, KPI deltas vs. a chosen baseline, cost-breakdown table, interactive Plotly dashboard, and run comparison.
 - **Detailed Analytics**: Weekly cost/action breakdown, per-scenario evaluation, and forward projection averaged across scenarios.
-- **Excel Export**: Saves results under `runs/<timestamp>_<product-slug>/` with Summary, Policy Comparison, Inventory Plan, Future Projection, and per-baseline sheets.
+- **Excel Export**: Saves results under `runs/<timestamp>_<product-slug>/` (UI / single CLI run) or `runs/<timestamp>_<product-slug>__<location-slug>__seedN/` (combo sweep) with Summary, Policy Comparison, Inventory Plan, Future Projection, and per-baseline sheets.
 - **Hyperparameter Tuning**: Batch sweeps via `tune.py` (explicit combos or full grid).
+- **Combo sweep**: `diagnostics/sweep_all_combos.py` trains every product/location pair (optionally restricted) across seeds in parallel.
 - **Regression tests**: 34 tests in `tests/` covering forecast causality (with a leak-positive control), checkpoint selection, split/criterion invariants, and stress transforms.
 
 ## Installation
@@ -32,6 +33,10 @@ This project implements a **Single-Echelon Inventory Optimization** system using
    source .venv/bin/activate   # Windows: .venv\Scripts\activate
    pip install -r requirements.txt
    ```
+
+   `stable-baselines3` pulls in **PyTorch** as a dependency (first install can take several minutes). `pytest` is listed in `requirements.txt` for the regression suite.
+
+3. **One-shot setup + full fit diagnosis** (optional): from the repo root, `./setup_and_run.sh` creates `.venv` if missing, installs requirements, checks that the demand CSV is present, and runs `FittingTest.py` with its default 5 seeds × 5M-step budget.
 
 ## Usage
 
@@ -71,6 +76,8 @@ python inventory_ppo.py \
   --seed 42
 ```
 
+> **Default mismatch:** the CLI leaves `--csv-path` empty (legacy Excel mode) unless you pass it. `TrainingConfig` and the Streamlit UI default to the scenario CSV instead.
+
 ### Command line (legacy Excel mode)
 
 Omit `--csv-path` (or pass an empty value) to use the Excel file:
@@ -93,12 +100,26 @@ python tune.py --grid            # force full Cartesian grid
 
 See [`markdown_notes/tune.md`](markdown_notes/tune.md) for details.
 
+### Combo sweep (all product/location pairs)
+
+Trains one run per `(product, location, seed)` through the normal pipeline (checkpoint selection + early stopping). Long-running (hours); use `nohup` if needed:
+
+```bash
+python diagnostics/sweep_all_combos.py                      # 36 combos × default seeds, 6 workers
+python diagnostics/sweep_all_combos.py --workers 8
+python diagnostics/sweep_all_combos.py --seeds 42 1 7
+python diagnostics/sweep_all_combos.py --combos-file fitting_tests/notable_combos.tsv --seeds 7
+```
+
+Artifacts land under `runs/<timestamp>_<product-slug>__<location-slug>__seedN/`; an overview CSV is appended at `fitting_tests/by_combo_runs_overview.csv`.
+
 ### Diagnostics
 
 ```bash
 pytest tests/                    # 34 regression tests (seconds; no training)
 python FittingTest.py            # full fit diagnosis: 5 seeds × 5M steps
 python FittingTest.py --seeds 42 1 --timesteps 200000   # quick smoke variant
+./setup_and_run.sh               # venv + deps + FittingTest defaults
 ```
 
 `FittingTest.py` trains one run per seed on the training split, measures seen vs. unseen cost along the learning curve, evaluates the null model, the overfitting criterion and the stress holdout, and writes `summary.json`, `per_seed.csv` and `learning_curve.csv` to `fitting_tests/<timestamp>/`. Its defaults are derived from `TrainingConfig`, so it cannot drift away from the pipeline. Passing `--forecast-mode perfect` or `noisy` prints a warning and records `forecast_uses_lookahead: true` in the summary.
@@ -109,7 +130,7 @@ python FittingTest.py --seeds 42 1 --timesteps 200000   # quick smoke variant
 
 | Argument              | Description                                                            | Default                                            |
 | --------------------- | ---------------------------------------------------------------------- | -------------------------------------------------- |
-| `--csv-path`          | Path to scenario CSV (CSV mode; empty → legacy Excel mode)             | *(empty — Excel mode unless set)*                  |
+| `--csv-path`          | Path to scenario CSV (CSV mode; empty → legacy Excel mode). CLI default is empty; `TrainingConfig` / UI default to the scenario CSV | *(empty — Excel mode unless set)* |
 | `--file-path`         | Path to Excel data file (legacy mode)                                  | `Sample Data RL4IM UPDATED_with_scenarios_v3.xlsx` |
 | `--product`           | Name of the product to optimize                                        | `Ice Cream Strawberry Flavor`                      |
 | `--location`          | Warehouse location                                                     | `Logistics Hub Lissabon`                           |
@@ -154,9 +175,12 @@ For backwards compatibility the original Excel format is still supported. It req
 
 ## Outputs
 
-After each run, artifacts are written to:
+After each run, artifacts are written to a directory under `runs/`:
 
-`runs/<YYYY-MM-DD_HHMMSS>_<product-slug>/`
+| Naming | Used by |
+| ------ | ------- |
+| `runs/<YYYY-MM-DD_HHMMSS>_<product-slug>/` | Streamlit UI, `inventory_ppo.py`, `FittingTest.py` |
+| `runs/<YYYY-MM-DD_HHMMSS>_<product-slug>__<location-slug>__seedN/` | `diagnostics/sweep_all_combos.py` (unique name per concurrent job) |
 
 | File              | Contents                                                                                  |
 | ----------------- | ----------------------------------------------------------------------------------------- |
@@ -324,6 +348,7 @@ unchanged — this is a robustness probe, not an out-of-distribution proof.
 |------|------|
 | `inventory_ppo.py` | Environment, PPO pipeline, baselines, export, CLI |
 | `FittingTest.py` | Multi-seed fit diagnosis: overfitting criterion, null model, stress holdout |
+| `setup_and_run.sh` | One-shot: create `.venv`, install deps, run `FittingTest.py` defaults |
 | `ui/` | Streamlit app, Plotly dashboard, TUM chart theme |
 | `tune.py` | Hyperparameter search |
 | `tests/` | Regression tests (`pytest tests/`) |
@@ -332,8 +357,10 @@ unchanged — this is a robustness probe, not an out-of-distribution proof.
 | `fitting_tests/` | `FittingTest.py` output: `summary.json`, `per_seed.csv`, `learning_curve.csv` |
 | `archive/leaked-runs/` | Pre-fix runs kept for provenance only — not comparable with current results |
 | `diagnostics/` | Validation / ablation scripts |
+| `diagnostics/sweep_all_combos.py` | Parallel train over all (or selected) product/location × seed combos |
 | `fix_plan_leakage_overfitting.md` | Design record for the leakage / overtraining / criterion fixes |
 | `markdown_notes/` | Technical documentation |
+| `LICENSE` | MIT license text |
 
 ## Further Documentation
 
