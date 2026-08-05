@@ -28,6 +28,8 @@ from inventory_ppo import (  # noqa: E402
     list_scenarios,
     load_csv_scenarios,
     load_data,
+    load_lead_time_table,
+    lookup_lead_time,
     run_training_pipeline,
     suggest_max_order_qty,
 )
@@ -68,6 +70,17 @@ st.set_page_config(
 )
 
 DATA_FILE = str(ROOT / DEFAULT_FILE_PATH)
+
+
+@st.cache_data(show_spinner=False)
+def cached_lead_time_table(file_path: str):
+    """Per-(product, location) lead times from the Sample Data Excel sheet."""
+    try:
+        return load_lead_time_table(file_path)
+    except Exception:
+        return {}
+
+
 DEFAULT_CSV_FILE = str(ROOT / DEFAULT_CSV_PATH) if DEFAULT_CSV_PATH else ''
 LARGE_TIMESTEPS_THRESHOLD = 500_000
 MAX_COMPARE_RUNS = 5
@@ -228,8 +241,22 @@ def render_sidebar():
     # ------------------------------------------------------------------
     if use_csv:
         st.sidebar.subheader('Inventory Parameters')
+        # Default from Sample Data Excel Lead Time sheet (per product×location).
+        # Widget key includes the combo so switching product/location refreshes the default.
+        excel_lt = lookup_lead_time(
+            cached_lead_time_table(DATA_FILE), product, location, default=2,
+        )
         lead_time = st.sidebar.number_input(
-            'Lead time (weeks)', min_value=0, max_value=52, value=2,
+            'Lead time (weeks)',
+            min_value=0,
+            max_value=52,
+            value=int(excel_lt),
+            key=f'lead_time_{product}_{location}',
+            help=(
+                f'Default {excel_lt} from `{DEFAULT_FILE_PATH}` Lead Time sheet '
+                f'for this product/location. Override only if you intentionally '
+                f'want a different lead time.'
+            ),
         )
         initial_inventory = st.sidebar.number_input(
             'Initial inventory (units)', min_value=0, value=0,

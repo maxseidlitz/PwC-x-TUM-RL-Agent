@@ -1,0 +1,27 @@
+========================================================================
+Lead-time corrected run rebuild
+========================================================================
+  Copy (Excel LT matches trained LT): 37
+  Retrain (Excel LT differs):         41
+  Skipped:                            0
+  Retrain by Excel LT: {1: 26, 7: 15}
+  Historical mean job time (LT=2 era): 15m 33s
+  Initial ETA (6 workers, ideal):  1h 46m 17s  (serial 10h 37m 41s)
+  Note: LT=1/7 may finish faster or slower than the LT=2 history.
+========================================================================
+Source runs (untouched): /Users/maxseidlitz/1-CODING/GitHub/PwC_Study-RL-Agent/PwC-x-TUM-RL-Agent/runs
+Output runs:             /Users/maxseidlitz/1-CODING/GitHub/PwC_Study-RL-Agent/PwC-x-TUM-RL-Agent/runs_lt_corrected
+Output overview:         /Users/maxseidlitz/1-CODING/GitHub/PwC_Study-RL-Agent/PwC-x-TUM-RL-Agent/fitting_tests/by_combo_runs_overview_lt_corrected.csv
+
+--- Phase 1/2: copying 37 matching runs ---
+Copy:   0%|          | 0/37 [00:00<?, ?run/s]Copy:  11%|█         | 4/37 [00:00<00:00, 34.26run/s]Copy:  22%|██▏       | 8/37 [00:00<00:00, 32.74run/s]Copy:  32%|███▏      | 12/37 [00:00<00:00, 31.03run/s]Copy:  43%|████▎     | 16/37 [00:00<00:00, 31.74run/s]Copy:  54%|█████▍    | 20/37 [00:00<00:00, 27.03run/s]Copy:  62%|██████▏   | 23/37 [00:00<00:00, 26.05run/s]Copy:  70%|███████   | 26/37 [00:00<00:00, 24.92run/s]Copy:  78%|███████▊  | 29/37 [00:01<00:00, 24.12run/s]Copy:  86%|████████▋ | 32/37 [00:01<00:00, 23.40run/s]Copy:  97%|█████████▋| 36/37 [00:01<00:00, 27.31run/s]Copy: 100%|██████████| 37/37 [00:01<00:00, 27.43run/s]
+Copy done in 1s
+
+--- Phase 2/2: retraining 41 combos (6 workers) ---
+Initial retrain ETA ≈ 1h 46m 17s (based on prior LT=2 wall times)
+Retrain:   0%|          | 0/41 [00:00<?, ?run/s][start] Ice Cream Chocolate Flavor @ Logistics Hub Basel  seed 1  LT=1
+[start] Ice Cream Chocolate Flavor @ Logistics Hub Cologne  seed 42  LT=1
+[start] Ice Cream Chocolate Flavor @ Logistics Hub Basel  seed 42  LT=1
+[start] Ice Cream Chocolate Flavor @ Logistics Hub Cologne  seed 1  LT=1
+[start] Ice Cream Chocolate Flavor @ Logistics Hub Munich  seed 42  LT=1
+[start] Ice Cream Chocolate Flavor @ Logistics Hub Salzburg  seed 42  LT=1

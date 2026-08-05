@@ -527,6 +527,36 @@ def _read_excel_sheet(file_path, sheet_names, base_name):
     return _strip_df_columns(pd.read_excel(file_path, sheet_name=sheet_name))
 
 
+def load_lead_time_table(file_path=DEFAULT_FILE_PATH):
+    """Load per-(product, location) lead times from the Excel ``Lead Time`` sheet.
+
+    Keys are stripped ``(product, location)`` strings; values are lead time in weeks.
+    Used by CSV-mode training when lead times are not in the scenario CSV itself.
+    """
+    sheet_names = pd.ExcelFile(file_path).sheet_names
+    df = _read_excel_sheet(file_path, sheet_names, 'Lead Time')
+    if 'Product' not in df.columns or 'Location' not in df.columns:
+        raise ValueError(f"Lead Time sheet in {file_path} needs Product and Location columns")
+    lt_col = 'Lead Time in weeks'
+    if lt_col not in df.columns:
+        raise ValueError(f"Lead Time sheet in {file_path} needs column {lt_col!r}")
+    table = {}
+    for _, row in df.iterrows():
+        key = (str(row['Product']).strip(), str(row['Location']).strip())
+        table[key] = int(row[lt_col])
+    return table
+
+
+def lookup_lead_time(table, product, location, default=None):
+    """Look up lead time for a product/location; ``default`` or KeyError if missing."""
+    key = (str(product).strip(), str(location).strip())
+    if key in table:
+        return int(table[key])
+    if default is not None:
+        return int(default)
+    raise KeyError(f"No lead time for {product!r} @ {location!r}")
+
+
 def load_data(file_path, product, location, scenario=None):
     """
     Load data from the Excel file and handle potential whitespace in sheet/column names.

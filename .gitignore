@@ -9,6 +9,7 @@ venv/
 # Training run artifacts
 runs/*
 !runs/.gitkeep
+runs_lt_corrected/
 
 # Legacy CLI outputs in project root
 results.png
