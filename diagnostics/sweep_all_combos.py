@@ -34,6 +34,11 @@ terminal):
 
     python diagnostics/sweep_all_combos.py --workers 8     # more parallelism
     python diagnostics/sweep_all_combos.py --seeds 42 1 7  # more seeds per combo
+
+One seed at a time over a chosen subset — lets you inspect the accumulated result after
+each wave and decide whether the next one is still worth its runtime:
+
+    python diagnostics/sweep_all_combos.py --combos-file fitting_tests/notable_combos.tsv --seeds 7
 """
 import argparse
 import csv
@@ -57,12 +62,40 @@ CSV_COLUMNS = ['product', 'location', 'seed', 'run_dir', 'total_cost', 'service_
               'elapsed_sec', 'kpis_are_held_out']
 
 
-def load_combos(csv_path):
+def load_combos(csv_path, combos_file=None):
+    """All (product, location) pairs in the scenario CSV, or the subset named in a file.
+
+    `combos_file` holds one tab-separated `product<TAB>location` per line; blank lines and
+    `#` comments are skipped. Every entry is checked against the CSV and an unknown pair
+    raises — a typo must fail loudly here rather than silently training a smaller set than
+    the caller believes they asked for.
+    """
     import pandas as pd
     df = pd.read_csv(csv_path, usecols=['Product', 'Location'])
     df['Product'] = df['Product'].str.strip()
     df['Location'] = df['Location'].str.strip()
-    return sorted(set(zip(df['Product'], df['Location'])))
+    available = sorted(set(zip(df['Product'], df['Location'])))
+
+    if not combos_file:
+        return available
+
+    wanted = []
+    for lineno, raw in enumerate(Path(combos_file).read_text().splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        parts = [p.strip() for p in line.split('\t') if p.strip()]
+        if len(parts) != 2:
+            raise ValueError(f'{combos_file}:{lineno}: expected "product<TAB>location", '
+                             f'got {raw!r}')
+        wanted.append((parts[0], parts[1]))
+
+    unknown = [c for c in wanted if c not in set(available)]
+    if unknown:
+        raise ValueError(f'{combos_file}: not present in {csv_path}: {unknown}')
+    if not wanted:
+        raise ValueError(f'{combos_file}: no combinations found')
+    return sorted(set(wanted))
 
 
 def append_row_locked(out_csv, row):
@@ -132,6 +165,10 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--csv-path', default=DEFAULT_CSV_PATH)
+    p.add_argument('--combos-file', default=None,
+                   help='restrict to the product/location pairs listed in this file '
+                        '(one "product<TAB>location" per line). Default: every combination '
+                        'in the scenario CSV.')
     p.add_argument('--seeds', type=int, nargs='+', default=[42, 1],
                    help='seeds trained per combination (default: %(default)s)')
     p.add_argument('--timesteps', type=int, default=5_000_000,
@@ -148,7 +185,7 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
-    combos = load_combos(args.csv_path)
+    combos = load_combos(args.csv_path, args.combos_file)
     jobs = [(p, l, s, args.timesteps, args.csv_path) for p, l in combos for s in args.seeds]
     out_csv = Path(args.out_csv)
     out_csv.parent.mkdir(parents=True, exist_ok=True)
@@ -156,6 +193,8 @@ def main(argv=None):
     total = len(jobs)
     print(f'{len(combos)} combinations x {len(args.seeds)} seeds = {total} runs, '
           f'{args.workers} parallel workers', flush=True)
+    if args.combos_file:
+        print(f'combos restricted by: {args.combos_file}', flush=True)
     print(f'seeds: {args.seeds}   timesteps ceiling: {args.timesteps:,}\n'
           f'overview: {out_csv}', flush=True)
 

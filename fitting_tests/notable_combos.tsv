@@ -1,0 +1,21 @@
+# Combinations flagged from the 2-seed portfolio sweep for 5-seed re-measurement.
+# Criterion: |delta vs. best realizable baseline| >= 15 % OR seed spread >= 15 %
+# i.e. either a large apparent effect or large uncertainty — both reasons to add seeds.
+# Strawberry @ Lissabon is excluded: it already has 5-seed data in
+# fitting_tests/2026-08-05_074613.
+#
+# product<TAB>location            (delta / spread from the 2-seed sweep, for reference)
+Ice Cream Strawberry Flavor	Logistics Hub Porto
+Ice Cream Pistaccio Flavor	Logistics Hub Helsinki
+Ice Cream Pistaccio Flavor	Production Factory Berlin
+Ice Cream Strawberry Flavor	Logistics Hub Salzburg
+Ice Cream Strawberry Flavor	Logistics Hub Stuttgart
+Ice Cream Strawberry Flavor	Logistics Hub Zurich
+Ice Cream Mint Flavor	Logistics Hub Madrid
+Ice Cream Mint Flavor	Production Factory Berlin
+Ice Cream Chocolate Flavor	Logistics Hub Cologne
+Ice Cream Chocolate Flavor	Logistics Hub Stuttgart
+Ice Cream Mint Flavor	Logistics Hub Porto
+Ice Cream Strawberry Flavor	Logistics Hub Cologne
+Ice Cream Mango Flavor	Logistics Hub Lissabon
+Ice Cream Chocolate Flavor	Logistics Hub Porto
