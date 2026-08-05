@@ -337,7 +337,21 @@ insbesondere laufen die PPO-Hyperparameter im Test auf SB3-Defaults statt auf eu
 | 7 Konfig-Drift | ✅ implementiert |
 
 Tests: 34 in `tests/` (7 Kausalität, 9 Checkpoint, 10 Split/Kriterium, 8 Stress).
-Schlussmessung 5 Seeds × 5M mit allen Fixes: gestartet 2026-08-04 abends.
+
+**Schlussmessung abgeschlossen** (`fitting_tests/2026-08-05_074613`, 5 Seeds × 5M, 34 min):
+
+| | Wert |
+|---|---|
+| Median Held-out | **197.558 €** |
+| vs. ehrliche Baseline (206.309 €) | **−4,2 %** |
+| Gap | −0,42 % (Null-Modell −0,21 %) |
+| Trend | +0,24 pp/1M, Gap durchgehend negativ |
+| Seed-Streuung | 5,8 % (vorher 29,1 %) |
+| Urteil | `HEALTHY FIT` |
+
+Alle 5 Seeds mit Early Stop zwischen 0,5M und 1,75M. Checkpoint-Auswahl allein bringt
+6,1 % gegenüber dem sonst identischen Lauf ohne sie (210.367 € → 197.558 €).
+Stress: Level-Shifts gut (agent/ref 0,94 bzw. 1,01), Volatilität +50 % schwach (1,08).
 
 ## Reihenfolge
 

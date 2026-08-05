@@ -128,7 +128,7 @@ class TrainingConfig:
     holding_cost: float = 13
     ordering_cost: float = 60
     lost_sales_cost: float = 2500
-    max_order_qty: int = 0  # 0 = auto-detect from data (3× peak demand)
+    max_order_qty: int = 0  # 0 = auto-detect from data (4× peak demand)
     n_forecast_weeks: int = 4
     # Penalizes (order_t - order_t-1)^2 / max_order_qty in the training reward to
     # curb sawtooth / cyclical ordering. Does not affect the real economic cost
@@ -652,7 +652,7 @@ def list_scenarios(file_path):
 
 
 def suggest_max_order_qty(demand_data: np.ndarray) -> int:
-    """Return a sensible order cap: 3× peak weekly demand, minimum 10."""
+    """Return a sensible order cap: 4× peak weekly demand, minimum 10."""
     return max(1, int(np.max(demand_data)) * 4)
 
 
@@ -1331,12 +1331,12 @@ def _auto_calibrate_training_params(config, demand_data, lead_time, initial_inve
         effective_max_order_qty = suggested_qty
         if verbose:
             print(f"[auto] max_order_qty set to {effective_max_order_qty} "
-                  f"(3× peak demand {peak_demand})")
+                  f"(4× peak demand {peak_demand})")
     elif effective_max_order_qty > suggested_qty * 5:
         effective_max_order_qty = suggested_qty
         if verbose:
             print(f"[auto] max_order_qty {config.max_order_qty} >> "
-                  f"suggested {suggested_qty} (3× peak demand {peak_demand}); "
+                  f"suggested {suggested_qty} (4× peak demand {peak_demand}); "
                   f"using {effective_max_order_qty}")
     elif effective_max_order_qty < peak_demand:
         effective_max_order_qty = suggested_qty

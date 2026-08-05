@@ -92,7 +92,7 @@ D_EARLY_STOPPING_PATIENCE = _CFG.early_stopping_patience
 
 # Test-specific: the pipeline default of 10,000 steps is far too short to diagnose a fit.
 D_TIMESTEPS = 5_000_000
-# The pipeline derives this from the data (3x peak demand); pinned here so the split and the
+# The pipeline derives this from the data (4x peak demand); pinned here so the split and the
 # baselines see one fixed cap. Verified to equal suggest_max_order_qty() for this product.
 D_MAX_ORDER_QTY = 216
 
@@ -615,8 +615,16 @@ def main(argv=None) -> int:
 
     print(f'Null-model gap (fixed policy): {null_gap_pct:+.2f} %   '
           f'agent gap (median): {median_gap_pct:+.2f} %')
-    print(f'Gap trend over training      : {median_trend:+.2f} pp per 1M steps '
-          f'({"widening — consistent with overfitting" if median_trend > 0.1 else "flat//narrowing — not driven by training"})')
+    # A rising trend only points at overfitting when the gap is actually positive. A gap
+    # that drifts upward while still sitting below zero is closing, not widening — reading
+    # that as overfitting would contradict the verdict printed a few lines down.
+    if median_trend > 0.1 and median_gap_pct > 0:
+        trend_note = 'widening on a positive gap — consistent with overfitting'
+    elif median_trend > 0.1:
+        trend_note = 'rising, but the gap is still negative — held-out remains cheaper'
+    else:
+        trend_note = 'flat/narrowing — not driven by training'
+    print(f'Gap trend over training      : {median_trend:+.2f} pp per 1M steps ({trend_note})')
 
     print('\nOverfitting criterion (all three must hold):')
     print(f'  [{"x" if sig else " "}] gap distinguishable from zero across seeds '

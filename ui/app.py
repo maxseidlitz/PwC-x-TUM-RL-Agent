@@ -269,7 +269,7 @@ def render_sidebar():
         pass
     max_order_qty = st.sidebar.number_input(
         'Max order qty (units)', min_value=1, max_value=5000, value=_suggested_qty,
-        help=f'Suggested: {_suggested_qty} (3× peak weekly demand). '
+        help=f'Suggested: {_suggested_qty} (4× peak weekly demand). '
              'If set much higher than needed the agent must find a needle-in-a-haystack '
              'action and will likely produce excess lost sales.',
     )
