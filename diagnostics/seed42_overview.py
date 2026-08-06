@@ -7,8 +7,16 @@ Builds static Plotly PNGs + a summary table from named runs under runs/:
     python diagnostics/seed42_overview.py --date 2026-08-05 --seed 42 \\
         --out reports/2026-08-05_seed42
 
+    # Lead-time corrected runs (demand overlay on detail PNGs):
+    python diagnostics/seed42_overview.py \\
+        --runs-dir runs_lt_corrected --date 2026-08-05 --seed 42 \\
+        --out reports/2026-08-05_seed42_lt_corrected
+
 Per combo the comparison baseline is the cost-best *realizable* policy
 (theoretical=False), i.e. Oracle / Forecast Order-up-to are excluded.
+
+Detail PNGs use ``build_demand_overlay_figure`` (Actual demand on orders + costs,
+PPO weeks only, shared units scale on the cost-panel right axis).
 """
 from __future__ import annotations
 
@@ -27,7 +35,10 @@ for _p in (ROOT, UI_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from dashboard import _cost_breakdown, build_dashboard_figure  # noqa: E402
+from dashboard import (  # noqa: E402
+    _cost_breakdown,
+    build_demand_overlay_figure,
+)
 from run_loader import load_run  # noqa: E402
 from tum_theme import (  # noqa: E402
     BG,
@@ -132,13 +143,35 @@ def build_summary_rows(run_paths: list[Path]) -> pd.DataFrame:
     return df.sort_values(['Product', 'Location']).reset_index(drop=True)
 
 
+BASELINE_SHORT = {
+    'sl_90': '90% SL',
+    'sl_95': '95% SL',
+    'sl_newsvendor': 'NV 99.5%',
+    'sl_999': '99.9% SL',
+    'ewma_order_up_to': 'EWMA',
+}
+
+
 def _combo_label(row) -> str:
     prod = row['Product'].replace('Ice Cream ', '').replace(' Flavor', '')
     loc = row['Location'].replace('Logistics Hub ', '').replace('Production Factory ', '')
     return f'{prod} / {loc}'
 
 
-def _layout(fig: go.Figure, title: str, height: int = 700) -> go.Figure:
+def _baseline_short(row) -> str:
+    variant = str(row.get('Best Baseline Variant', '') or '')
+    if variant in BASELINE_SHORT:
+        return BASELINE_SHORT[variant]
+    label = str(row.get('Best Baseline', '') or variant)
+    return label.replace('Base Stock (', '').replace(')', '')[:18]
+
+
+def _combo_label_with_baseline(row) -> str:
+    """Two-line x tick: combo + short baseline policy used for that bar."""
+    return f'{_combo_label(row)}\n({_baseline_short(row)})'
+
+
+def _layout(fig: go.Figure, title: str, height: int = 700, bottom: int = 160) -> go.Figure:
     fig.update_layout(
         title=dict(
             text=title,
@@ -149,10 +182,10 @@ def _layout(fig: go.Figure, title: str, height: int = 700) -> go.Figure:
         paper_bgcolor=BG,
         plot_bgcolor=PANEL,
         font=dict(family=FONT_FAMILY_PLOTLY, size=11, color=TEXT),
-        margin=dict(l=80, r=40, t=80, b=140),
+        margin=dict(l=80, r=40, t=80, b=bottom),
         legend=dict(orientation='h', yanchor='bottom', y=1.02, x=0),
     )
-    fig.update_xaxes(tickangle=55, gridcolor=GRID)
+    fig.update_xaxes(tickangle=55, gridcolor=GRID, tickfont=dict(size=9))
     fig.update_yaxes(gridcolor=GRID)
     return fig
 
@@ -163,37 +196,64 @@ def write_png(fig: go.Figure, path: Path, width: int = 1400, height: int = 900, 
 
 
 def build_summary_total_cost_fig(df: pd.DataFrame, seed: int) -> go.Figure:
-    labels = [_combo_label(r) for _, r in df.iterrows()]
+    labels = [_combo_label_with_baseline(r) for _, r in df.iterrows()]
+    bl_names = [_baseline_short(r) for _, r in df.iterrows()]
     fig = go.Figure()
     fig.add_trace(go.Bar(
         name='PPO', x=labels, y=df['PPO Total Cost (€)'],
         marker_color=TUM_BLUE,
     ))
     fig.add_trace(go.Bar(
-        name='Best realizable baseline',
+        name='Best realizable baseline (policy on x-axis)',
         x=labels, y=df['Baseline Total Cost (€)'],
         marker_color='#F57C00',
+        text=bl_names,
+        textposition='outside',
+        textfont=dict(size=8, color=MUTED),
+        cliponaxis=False,
     ))
     fig.update_layout(barmode='group')
     fig.update_yaxes(title_text='Total Cost (€)')
-    return _layout(fig, f'Seed {seed} · Total Cost — PPO vs Best Realizable Baseline', height=780)
+    return _layout(
+        fig,
+        f'Seed {seed} · Total Cost — PPO vs Best Realizable Baseline'
+        f'<br><sup style="color:{MUTED}">x-axis / orange labels = baseline policy used per combo</sup>',
+        height=820,
+        bottom=180,
+    )
 
 
 def build_summary_delta_fig(df: pd.DataFrame, seed: int) -> go.Figure:
-    labels = [_combo_label(r) for _, r in df.iterrows()]
+    labels = [_combo_label_with_baseline(r) for _, r in df.iterrows()]
+    bl_names = [_baseline_short(r) for _, r in df.iterrows()]
     colors = ['#2E7D32' if v < 0 else '#C62828' for v in df['Δ Cost (%)']]
     fig = go.Figure(go.Bar(
         x=labels, y=df['Δ Cost (%)'],
         marker_color=colors,
         name='Δ Cost (%)',
+        text=bl_names,
+        textposition='outside',
+        textfont=dict(size=9, color=TEXT),
+        cliponaxis=False,
+        hovertemplate='%{x}<br>Δ Cost: %{y:.2f}%<br>Baseline: %{text}<extra></extra>',
     ))
     fig.add_hline(y=0, line_dash='dash', line_color=MUTED, line_width=1)
     fig.update_yaxes(title_text='Δ Cost (%)  (negative = PPO cheaper)')
-    return _layout(fig, f'Seed {seed} · Cost Δ% vs Best Realizable Baseline', height=780)
+    # Room above/below for outside text labels on tall bars
+    y = df['Δ Cost (%)']
+    pad = max(5.0, (y.max() - y.min()) * 0.12)
+    fig.update_yaxes(range=[y.min() - pad, y.max() + pad])
+    return _layout(
+        fig,
+        f'Seed {seed} · Cost Δ% vs Best Realizable Baseline'
+        f'<br><sup style="color:{MUTED}">bar / x-axis labels = baseline policy used per combo</sup>',
+        height=820,
+        bottom=180,
+    )
 
 
 def build_summary_breakdown_fig(df: pd.DataFrame, seed: int) -> go.Figure:
-    labels = [_combo_label(r) for _, r in df.iterrows()]
+    labels = [_combo_label_with_baseline(r) for _, r in df.iterrows()]
     fig = go.Figure()
     fig.add_trace(go.Bar(
         name='Holding', x=labels, y=df['PPO Holding (€)'], marker_color=C_HLD,
@@ -206,7 +266,13 @@ def build_summary_breakdown_fig(df: pd.DataFrame, seed: int) -> go.Figure:
     ))
     fig.update_layout(barmode='stack')
     fig.update_yaxes(title_text='Cost (€)')
-    return _layout(fig, f'Seed {seed} · PPO Cost Breakdown (Holding / Ordering / Lost Sales)', height=780)
+    return _layout(
+        fig,
+        f'Seed {seed} · PPO Cost Breakdown (Holding / Ordering / Lost Sales)'
+        f'<br><sup style="color:{MUTED}">x-axis labels include best realizable baseline per combo</sup>',
+        height=820,
+        bottom=180,
+    )
 
 
 def build_summary_table_fig(df: pd.DataFrame, seed: int) -> go.Figure:
@@ -278,43 +344,31 @@ def write_summary_artifacts(df: pd.DataFrame, out_dir: Path, seed: int):
     df.to_excel(out_dir / 'summary.xlsx', index=False)
 
     write_png(build_summary_total_cost_fig(df, seed), out_dir / 'summary_total_cost.png',
-              width=1600, height=800)
+              width=1800, height=900)
     write_png(build_summary_delta_fig(df, seed), out_dir / 'summary_delta_pct.png',
-              width=1600, height=800)
+              width=1800, height=900)
     write_png(build_summary_breakdown_fig(df, seed), out_dir / 'summary_cost_breakdown.png',
-              width=1600, height=800)
+              width=1800, height=900)
     table_fig = build_summary_table_fig(df, seed)
     write_png(table_fig, out_dir / 'summary_table.png',
               width=2000, height=max(500, 100 + len(df) * 28), scale=2)
 
 
 def write_detail_pngs(run_paths: list[Path], details_dir: Path, seed: int):
+    """Write per-combo detail PNGs with demand overlay on orders + costs panels."""
     details_dir.mkdir(parents=True, exist_ok=True)
     for path in tqdm(run_paths, desc='Detail PNGs'):
         run = load_run(path)
         best = best_realizable_baseline(run.base_stock_results)
         variant = best.get('variant')
         label = best.get('label', variant)
-        fig, _kpis = build_dashboard_figure(
-            run.records,
-            run.summary.product,
-            run.summary.location,
-            future_records=run.future_records,
-            hist_demand=run.hist_demand,
-            hist_week_labels=run.hist_week_labels,
-            base_stock_results=run.base_stock_results,
+        fig, _kpis = build_demand_overlay_figure(
+            run,
             visible_baselines={variant},
-        )
-        fig.update_layout(
-            title=dict(
-                text=(
-                    f'PPO vs {label} · Seed {seed} · {run.summary.product}'
-                    f'<br><sup style="color:{MUTED}">{run.summary.location}</sup>'
-                ),
-            ),
+            title_prefix=f'PPO vs {label} · Seed {seed}',
         )
         fname = f'{_slug(run.summary.product)}__{_slug(run.summary.location)}.png'
-        write_png(fig, details_dir / fname, width=1400, height=900, scale=2)
+        write_png(fig, details_dir / fname, width=1500, height=960, scale=2)
 
 
 def parse_args():

@@ -36,6 +36,7 @@ from tum_theme import (
     MUTED,
     PANEL,
     TEXT,
+    TUM_BLACK,
     TUM_BLUE_DARK,
     WIN_BG,
     WIN_TEXT,
@@ -605,6 +606,253 @@ def build_dashboard_figure(records, product, location, future_records=None,
     fig.update_yaxes(title_text='Cost (€)', gridcolor=GRID, linecolor=GRID, row=3, col=1)
     fig.update_yaxes(title_text='Cumulative cost (€)', gridcolor=GRID, linecolor=GRID, row=4, col=1)
 
+    fig.update_xaxes(range=[-0.5, len(weeks) - 0.5])
+
+    return fig, data['kpis']
+
+
+def _best_realizable_baseline(base_stock_results: list) -> dict | None:
+    realizable = [b for b in (base_stock_results or []) if not b.get('theoretical')]
+    if not realizable:
+        return None
+
+    def _cost(b):
+        k = b.get('kpis') or {}
+        return float(k.get('Total Cost (€)', k.get('total_cost', float('inf'))))
+
+    return min(realizable, key=_cost)
+
+
+def _demand_line_kwargs(name: str, legendgroup: str, showlegend: bool = True) -> dict:
+    """Shared style for Actual demand on orders + costs panels."""
+    return dict(
+        name=name,
+        mode='lines+markers',
+        line=dict(color=C_DEM, width=2.4),
+        marker=dict(size=5, color=C_DEM, symbol='circle'),
+        legendgroup=legendgroup,
+        showlegend=showlegend,
+    )
+
+
+def build_demand_overlay_figure(run: 'LoadedRun', visible_baselines=None,
+                                title_prefix: str | None = None):
+    """Detail figure with Actual demand on Orders (same axis) and Costs (right axis).
+
+    Used by seed42 report detail PNGs. Only the PPO evaluation window is shown
+    (``records`` / optional ``future_records``) — prior ``hist_demand`` weeks are omitted.
+    """
+    records = run.records
+    future_records = run.future_records or []
+    product = run.summary.product
+    location = run.summary.location
+
+    data = prepare_chart_data(records, future_records, hist_demand=[], hist_week_labels=[])
+    weeks = data['weeks']
+    x = data['x']
+    x_plan = data['x_plan']
+    x_proj = data['x_proj']
+    n_plan = data['n_plan']
+    x_agent = x_plan + x_proj
+    demand_plan = data['demand'][:n_plan]
+
+    fig = make_subplots(
+        rows=4, cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.06,
+        row_heights=[0.30, 0.24, 0.24, 0.22],
+        specs=[
+            [{'secondary_y': False}],
+            [{'secondary_y': False}],
+            [{'secondary_y': True}],
+            [{'secondary_y': False}],
+        ],
+        subplot_titles=(
+            'Inventory Level vs Demand',
+            'Weekly Order Quantities (+ Actual demand)',
+            'Weekly Cost Breakdown (+ Actual demand, right axis)',
+            'Cumulative Cost',
+        ),
+    )
+
+    if x_plan:
+        fig.add_trace(go.Bar(
+            x=x_plan, y=demand_plan,
+            name='Actual demand (bars · inventory)',
+            marker=dict(color=_rgba(C_DEM, 0.45), line=dict(width=0)),
+            legendgroup='dem_bars',
+        ), row=1, col=1)
+        fig.add_trace(go.Bar(
+            x=x_plan, y=data['unmet'][:n_plan],
+            name='Unmet demand (stockout qty)',
+            marker=dict(color=_rgba(C_UNM, 0.85), line=dict(width=0)),
+            legendgroup='dem_unmet',
+        ), row=1, col=1)
+    if x_agent:
+        fig.add_trace(go.Scatter(
+            x=x_agent, y=data['inventory_after_arrival'],
+            name='PPO inventory (after arrival)',
+            mode='lines', line=dict(color=C_INV, width=2.2),
+            fill='tozeroy', fillcolor=_rgba(C_INV, 0.15),
+            legendgroup='ppo_inv',
+        ), row=1, col=1)
+
+    if x_plan:
+        fig.add_trace(go.Bar(
+            x=x_plan, y=data['orders'][:n_plan],
+            name='PPO order qty (bars)',
+            marker=dict(color=_rgba(C_ORD, 0.80), line=dict(width=0)),
+            legendgroup='ppo_ord',
+        ), row=2, col=1)
+        fig.add_trace(go.Scatter(
+            x=x_plan, y=demand_plan,
+            **_demand_line_kwargs('Actual demand (line · orders panel)', 'dem_line'),
+        ), row=2, col=1)
+    if x_proj:
+        fig.add_trace(go.Bar(
+            x=x_proj, y=data['orders'][n_plan:],
+            name='Projected order qty',
+            marker=dict(color=_rgba(C_ORD, 0.35), line=dict(width=0)),
+            legendgroup='ppo_ord', showlegend=False,
+        ), row=2, col=1)
+
+    if x_plan:
+        bh = data['hold_c'][:n_plan]
+        bo = bh + data['ord_c'][:n_plan]
+        fig.add_trace(go.Bar(
+            x=x_plan, y=bh, name='PPO holding cost',
+            marker=dict(color=_rgba(C_HLD, 0.90), line=dict(width=0)),
+            legendgroup='ppo_cost',
+        ), row=3, col=1, secondary_y=False)
+        fig.add_trace(go.Bar(
+            x=x_plan, y=data['ord_c'][:n_plan], name='PPO ordering cost',
+            marker=dict(color=_rgba(C_ORC, 0.90), line=dict(width=0)),
+            base=bh, legendgroup='ppo_cost',
+        ), row=3, col=1, secondary_y=False)
+        fig.add_trace(go.Bar(
+            x=x_plan, y=data['lost_c'][:n_plan], name='PPO lost-sales cost',
+            marker=dict(color=_rgba(C_LST, 0.90), line=dict(width=0)),
+            base=bo, legendgroup='ppo_cost',
+        ), row=3, col=1, secondary_y=False)
+        fig.add_trace(go.Scatter(
+            x=x_plan, y=demand_plan,
+            **_demand_line_kwargs(
+                'Actual demand (line · costs, right axis)', 'dem_line', showlegend=False,
+            ),
+        ), row=3, col=1, secondary_y=True)
+
+    if x_plan:
+        fig.add_trace(go.Scatter(
+            x=x_plan, y=data['cum_cost'][:n_plan],
+            name='PPO cumulative cost',
+            mode='lines', line=dict(color=C_LST, width=2.2),
+            fill='tozeroy', fillcolor=_rgba(C_LST, 0.12),
+            legendgroup='ppo_cum',
+        ), row=4, col=1)
+
+    best = _best_realizable_baseline(run.base_stock_results or [])
+    baseline_orders = None
+    if best is not None:
+        variant = best.get('variant')
+        baselines = {variant} if visible_baselines is None else visible_baselines
+        _add_baseline_traces(fig, run.base_stock_results, x_plan, baselines)
+        bl_label = best.get('label', variant)
+        for tr in fig.data:
+            lg = getattr(tr, 'legendgroup', None) or ''
+            if lg.startswith('bs_') and tr.showlegend is not False:
+                tr.name = f'Baseline (dashed, all panels) · {bl_label}'
+                break
+        bs_recs = best.get('records') or []
+        if len(bs_recs) == n_plan:
+            baseline_orders = np.array([r['order_qty'] for r in bs_recs], dtype=float)
+    else:
+        bl_label = None
+
+    units_parts = [np.asarray(demand_plan, dtype=float)]
+    if n_plan:
+        units_parts.append(np.asarray(data['orders'][:n_plan], dtype=float))
+    if baseline_orders is not None and len(baseline_orders):
+        units_parts.append(baseline_orders)
+    units_max = float(np.nanmax(np.concatenate(units_parts))) if units_parts else 0.0
+    if not np.isfinite(units_max) or units_max <= 0:
+        units_max = 1.0
+    units_range = [0.0, units_max * 1.05]
+
+    if title_prefix:
+        title = f'{title_prefix} · {product}'
+    elif bl_label:
+        title = f'PPO vs {bl_label} · {product}'
+    else:
+        title = f'PPO Inventory Policy · {product}'
+
+    tick_step = max(1, len(weeks) // 24)
+    tick_idx = list(range(0, len(weeks), tick_step))
+    week_labels = [str(w) for w in weeks]
+    tick_vals = [x[i] for i in tick_idx]
+    tick_text = [week_labels[i] for i in tick_idx]
+
+    fig.update_layout(
+        title=dict(
+            text=(
+                f'{title}<br>'
+                f'<sup style="color:{MUTED}">{location}</sup>'
+            ),
+            x=0.5, xanchor='center',
+            font=dict(size=15, color=TUM_BLUE_DARK, family=FONT_FAMILY_PLOTLY),
+        ),
+        height=960,
+        barmode='overlay',
+        paper_bgcolor=BG,
+        plot_bgcolor=PANEL,
+        font=dict(family=FONT_FAMILY_PLOTLY, size=10, color=TEXT),
+        legend=dict(
+            orientation='v', x=1.02, xanchor='left', y=1, yanchor='top',
+            bgcolor='rgba(255,255,255,0.92)', bordercolor=GRID, borderwidth=1,
+            font=dict(size=9), tracegroupgap=6, itemwidth=40,
+            groupclick='togglegroup',
+            title=dict(
+                text='Legend',
+                font=dict(size=11, color=TUM_BLUE_DARK, family=FONT_FAMILY_PLOTLY),
+            ),
+        ),
+        margin=dict(l=60, r=340, t=90, b=60),
+        hovermode='x unified',
+    )
+
+    fig.update_xaxes(
+        tickvals=tick_vals, ticktext=tick_text, tickangle=40,
+        gridcolor=GRID, linecolor=GRID, row=4, col=1,
+    )
+    for row in range(1, 4):
+        fig.update_xaxes(showticklabels=False, gridcolor=GRID, linecolor=GRID, row=row, col=1)
+    fig.update_xaxes(title_text='Week', title_font_color=MUTED, row=4, col=1)
+
+    for ann in fig.layout.annotations:
+        ann.font = dict(family=FONT_FAMILY_PLOTLY, size=11, color=TUM_BLUE_DARK)
+
+    fig.update_yaxes(title_text='Units', gridcolor=GRID, linecolor=GRID, row=1, col=1)
+    fig.update_yaxes(
+        title_text='Units (orders & demand)',
+        gridcolor=GRID, linecolor=GRID,
+        range=units_range, rangemode='tozero',
+        row=2, col=1,
+    )
+    fig.update_yaxes(
+        title_text='Cost (€)', gridcolor=GRID, linecolor=GRID,
+        row=3, col=1, secondary_y=False,
+    )
+    fig.update_yaxes(
+        title_text='Demand',
+        title_font_color=TUM_BLACK,
+        tickfont=dict(color=TUM_BLACK),
+        linecolor=TUM_BLACK,
+        showgrid=False,
+        range=units_range, rangemode='tozero',
+        row=3, col=1, secondary_y=True,
+    )
+    fig.update_yaxes(
+        title_text='Cumulative cost (€)', gridcolor=GRID, linecolor=GRID, row=4, col=1,
+    )
     fig.update_xaxes(range=[-0.5, len(weeks) - 0.5])
 
     return fig, data['kpis']
