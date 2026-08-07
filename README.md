@@ -15,7 +15,6 @@
   <a href="#usage"><img src="https://img.shields.io/badge/RL-PPO-0065BD?style=flat-square" alt="PPO"></a>
   <a href="#usage"><img src="https://img.shields.io/badge/UI-Streamlit-FF4B4B?style=flat-square&logo=streamlit&logoColor=white" alt="Streamlit"></a>
   <a href="#validation-results"><img src="https://img.shields.io/badge/Fit-HEALTHY-1E7B34?style=flat-square" alt="Healthy fit"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-005293?style=flat-square" alt="MIT"></a>
 </p>
 
 ---
@@ -426,7 +425,6 @@ unchanged — this is a robustness probe, not an out-of-distribution proof.
 | `diagnostics/sweep_all_combos.py` | Parallel train over all (or selected) product/location × seed combos          |
 | `fix_plan_leakage_overfitting.md` | Design record for the leakage / overtraining / criterion fixes                |
 | `markdown_notes/`                 | Technical documentation                                                       |
-| `LICENSE`                         | MIT license text                                                              |
 
 
 
@@ -435,9 +433,3 @@ unchanged — this is a robustness probe, not an out-of-distribution proof.
 
 - `[markdown_notes/ALGORITHM.md](markdown_notes/ALGORITHM.md)` — MDP formulation, environment dynamics, PPO, training pipeline, evaluation, benchmark policies, KPIs, design decisions, limitations
 - `[markdown_notes/tune.md](markdown_notes/tune.md)` — hyperparameter search via `tune.py`
-
-
-
-## License
-
-[MIT](LICENSE)
