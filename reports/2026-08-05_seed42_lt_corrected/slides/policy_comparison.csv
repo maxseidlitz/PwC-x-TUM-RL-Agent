@@ -1,0 +1,9 @@
+#,Policy,Total Cost (€),Service Level (%),Total Ordered,Avg Inventory
+0,Perfect-Foresight Oracle *,149425.74,99.84,2320,0.84
+1,Forecast Order-up-to,186405.66,99.84,2428,37.46
+2,Base Stock (99.9% SL) (S=129) **,208262.11,99.71,2446,53.11
+3,PPO Agent (RL),214166.98,99.84,2461,68.44
+4,"Base Stock (Cost-Optimal, 99.5% SL) (S=120)",214275.04,99.48,2431,44.57
+5,EWMA Order-up-to,242121.79,98.92,2420,37.96
+6,Base Stock (95% SL) (S=104),277035.8,98.19,2384,30.04
+7,Base Stock (90% SL) (S=98),332625.06,97.17,2353,24.99
