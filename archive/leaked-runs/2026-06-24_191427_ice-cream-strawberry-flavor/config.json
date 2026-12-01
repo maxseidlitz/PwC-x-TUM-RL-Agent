@@ -1,0 +1,30 @@
+{
+  "file_path": "/Users/maxseidlitz/1-CODING/GitHub/PwC_Study-RL-Agent/PwC-x-TUM-RL-Agent/Sample Data RL4IM UPDATED_with_scenarios_v3.xlsx",
+  "product": "Ice Cream Strawberry Flavor",
+  "location": "Logistics Hub Lissabon",
+  "scenarios": [
+    "Base",
+    "Optimistic",
+    "Pessimistic"
+  ],
+  "timesteps": 10000,
+  "learning_rate": 0.001,
+  "holding_cost": 13.0,
+  "ordering_cost": 60.0,
+  "lost_sales_cost": 2500.0,
+  "max_order_qty": 201,
+  "n_forecast_weeks": 4,
+  "gamma": 0.99,
+  "n_steps": 2048,
+  "batch_size": 64,
+  "verbose": 0,
+  "lead_time": 2,
+  "started_at": "2026-06-24T19:14:22.542722",
+  "finished_at": "2026-06-24T19:14:27.208513",
+  "duration_seconds": 4.665791,
+  "total_cost": 311783.0,
+  "service_level": 99.78,
+  "total_ordered": 2561,
+  "avg_inventory": 174.03,
+  "forecast_weeks": 64
+}

@@ -1,0 +1,8 @@
+{
+  "action": "copied",
+  "reason": "trained_lead_time_matches_excel",
+  "excel_lead_time": 2,
+  "trained_lead_time": 2,
+  "source_run_dir": "/Users/maxseidlitz/1-CODING/GitHub/PwC_Study-RL-Agent/PwC-x-TUM-RL-Agent/runs/2026-08-05_121512_ice-cream-pistaccio-flavor__logistics-hub-madrid__seed1",
+  "copied_at": "2026-08-05T18:51:45"
+}

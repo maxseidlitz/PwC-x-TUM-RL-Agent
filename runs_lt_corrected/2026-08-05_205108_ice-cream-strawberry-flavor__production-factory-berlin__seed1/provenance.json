@@ -1,0 +1,6 @@
+{
+  "action": "retrained",
+  "reason": "excel_lead_time_differs_from_source_run",
+  "excel_lead_time": 7,
+  "finished_at": "2026-08-05T21:01:01"
+}

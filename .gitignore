@@ -6,10 +6,6 @@ __pycache__/
 venv/
 .env
 
-# Training run artifacts
-runs/*
-!runs/.gitkeep
-runs_lt_corrected/
 
 # Legacy CLI outputs in project root
 results.png
@@ -19,11 +15,3 @@ results.xlsx
 .DS_Store
 .idea/
 .vscode/
-
-# outputs
-*.xlsx
-
-# local archive of superseded/obsolete files (kept on disk, not tracked)
-archive/
-
-
