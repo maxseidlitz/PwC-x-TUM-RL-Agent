@@ -8,8 +8,6 @@ venv/
 
 
 # Legacy CLI outputs in project root
-results.png
-results.xlsx
 
 # IDE / OS
 .DS_Store
