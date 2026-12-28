@@ -1,7 +1,7 @@
 # Archivierte Runs (vor den Leakage-Fixes vom 2026-08-04)
 
-Alle 44 Runs in diesem Verzeichnis wurden **vor** den Fixes aus
-`fix_plan_leakage_overfitting.md` trainiert. Ihre Kennzahlen sind aus zwei Gründen nicht
+Alle 44 Runs in diesem Verzeichnis wurden **vor** den Leakage- und Overfitting-Fixes
+trainiert. Ihre Kennzahlen sind aus zwei Gründen nicht
 mit neueren Runs vergleichbar:
 
 1. **Forecast-Leak:** Das Environment übergab dem Agenten die realisierte Nachfrage als
