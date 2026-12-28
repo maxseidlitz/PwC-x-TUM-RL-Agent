@@ -423,7 +423,6 @@ unchanged — this is a robustness probe, not an out-of-distribution proof.
 | `archive/leaked-runs/`            | Pre-fix runs kept for provenance only — not comparable with current results   |
 | `diagnostics/`                    | Validation / ablation scripts                                                 |
 | `diagnostics/sweep_all_combos.py` | Parallel train over all (or selected) product/location × seed combos          |
-| `fix_plan_leakage_overfitting.md` | Design record for the leakage / overtraining / criterion fixes                |
 | `markdown_notes/`                 | Technical documentation                                                       |
 
 
